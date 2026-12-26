@@ -153,3 +153,17 @@ so uninstall the previous CI build before installing a newer one.
   secrets (stable key), updates install over the top in one tap.
   Source-code/feedback links repointed to SomeBytee/v2rayNG.
   (Mod4 release publish retry after concurrent-run race.)
+
+- Mod5 (2026-12-26): allowInsecure enabled by default everywhere.
+  Settings toggle defaults ON (fresh installs) and a one-time
+  migration switches it ON for existing installs on first Mod5 run;
+  turning it off afterwards sticks. Every newly added config
+  (manual form, QR, clipboard, subscription, deep link) gets
+  allowInsecure=true when the link does not specify it; an explicit
+  `allowInsecure=0` / `insecure=0` in a link is respected, and
+  `=1` stays enabled. Existing stored profiles are untouched;
+  re-importing a subscription applies the new default. Exported
+  share links now carry `allowInsecure=1/0` (Hysteria2 already
+  carried `insecure=1/0`). Note: this disables TLS certificate
+  verification by default, per owner choice, so self-signed /
+  IP-based configs work without manual toggling.
