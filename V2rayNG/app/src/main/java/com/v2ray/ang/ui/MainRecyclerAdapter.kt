@@ -104,9 +104,17 @@ class MainRecyclerAdapter(val activity: MainActivity) : RecyclerView.Adapter<Mai
                                 if (profile.configType == EConfigType.CUSTOM) {
                                     shareFullContent(guid)
                                 } else {
-                                    val ivBinding = ItemQrcodeBinding.inflate(LayoutInflater.from(mActivity))
-                                    ivBinding.ivQcode.setImageBitmap(AngConfigManager.share2QRCode(guid))
-                                    AlertDialog.Builder(mActivity).setView(ivBinding.root).show()
+                                    val qrBitmap = AngConfigManager.share2QRCode(guid)
+                                    if (qrBitmap == null) {
+                                        // Config too large for a QR code:
+                                        // fall back to copying the link.
+                                        AngConfigManager.share2Clipboard(mActivity, guid)
+                                        mActivity.toast(R.string.toast_success)
+                                    } else {
+                                        val ivBinding = ItemQrcodeBinding.inflate(LayoutInflater.from(mActivity))
+                                        ivBinding.ivQcode.setImageBitmap(qrBitmap)
+                                        AlertDialog.Builder(mActivity).setView(ivBinding.root).show()
+                                    }
                                 }
                             }
 
@@ -168,7 +176,7 @@ class MainRecyclerAdapter(val activity: MainActivity) : RecyclerView.Adapter<Mai
                         Utils.stopVService(mActivity)
                         mActivity.lifecycleScope.launch {
                             try {
-                                delay(500)
+                                delay(120)
                                 V2RayServiceManager.startV2Ray(mActivity)
                             } catch (e: Exception) {
                                 e.printStackTrace()
