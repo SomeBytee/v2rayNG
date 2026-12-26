@@ -150,6 +150,10 @@ jobs:
 
     - name: Setup Android environment
       uses: android-actions/setup-android@v3
+      with:
+        # v3 defaults to 'tools platform-tools', but Google removed the
+        # legacy 'tools' SDK package, so sdkmanager now fails the step.
+        packages: platform-tools
 
     # Signing: upstream builds use keystore secrets that this fork does not
     # have. If the fork owner adds their own APP_KEYSTORE_* secrets, the
