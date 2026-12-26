@@ -56,7 +56,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             AppConfig.PREF_LOCAL_DNS_ENABLED,
             AppConfig.PREF_FAKE_DNS_ENABLED,
             AppConfig.PREF_APPEND_HTTP_PROXY,
-            AppConfig.PREF_ALLOW_INSECURE,
             AppConfig.PREF_PREFER_IPV6,
             AppConfig.PREF_PER_APP_PROXY,
             AppConfig.PREF_BYPASS_APPS,
@@ -67,6 +66,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             AppConfig.PREF_MUX_ENABLED,
                 -> {
                 MmkvManager.encodeSettings(key, sharedPreferences.getBoolean(key, false))
+            }
+
+            AppConfig.PREF_ALLOW_INSECURE -> {
+                MmkvManager.encodeSettings(key, sharedPreferences.getBoolean(key, true))
             }
 
             AppConfig.PREF_SNIFFING_ENABLED -> {
