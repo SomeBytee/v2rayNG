@@ -28,6 +28,12 @@ object AmneziawgFmt {
         "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4", "i5"
     )
 
+    /** WG/AWG key must base64-decode to exactly 32 bytes. */
+    fun isValidKey(key: String): Boolean {
+        val bytes = LinkUtil.decodeBase64Bytes(key.trim()) ?: return false
+        return bytes.size == 32
+    }
+
     fun hasAmneziaParams(keys: Set<String>): Boolean =
         amneziaKeys.any { it in keys } || "enable_amnezia" in keys || "obfs" in keys
 
@@ -62,7 +68,7 @@ object AmneziawgFmt {
         }
         val privateKey = iface["privatekey"].orEmpty()
         val publicKey = peer["publickey"].orEmpty()
-        if (privateKey.isEmpty() || publicKey.isEmpty()) return null
+        if (!isValidKey(privateKey) || !isValidKey(publicKey)) return null
 
         val isAwg = hasAmneziaParams(iface.keys)
         val config = ProfileItem.create(
@@ -74,8 +80,8 @@ object AmneziawgFmt {
         config.serverPort = port?.toString().orEmpty()
         config.remarks = remarksHint.ifEmpty { nameComment }
             .ifEmpty { if (isAwg) "AmneziaWG $host" else "WireGuard $host" }
-        config.secretKey = privateKey
-        config.publicKey = publicKey
+        config.secretKey = privateKey.trim()
+        config.publicKey = publicKey.trim()
         config.preSharedKey = peer["presharedkey"].orEmpty()
         config.localAddress = iface["address"].orEmpty()
         config.dns = iface["dns"]
@@ -109,7 +115,7 @@ object AmneziawgFmt {
         val (scheme, rest) = LinkUtil.splitScheme(trimmed) ?: return null
         // base64 .conf payload form: awg://<b64>#name
         val payload = rest.substringBefore('#')
-        val fragment = if ('#' in rest) Utils.urlDecode(rest.substringAfter('#')) else ""
+        val fragment = if ('#' in rest) Utils.percentDecode(rest.substringAfter('#')) else ""
         if (!payload.contains('@') && !payload.contains('?') && !payload.contains('/')) {
             val conf = LinkUtil.decodeBase64Text(payload)
             if (conf != null && conf.contains("[Interface]", ignoreCase = true)) {
@@ -133,11 +139,11 @@ object AmneziawgFmt {
             }
         }
         val privateKey = when {
-            !link.userInfo.isNullOrEmpty() -> Utils.urlDecode(link.userInfo)
+            !link.userInfo.isNullOrEmpty() -> Utils.percentDecode(link.userInfo)
             else -> q["privatekey"] ?: q["private_key"] ?: ""
         }
         val publicKey = q["publickey"] ?: q["public_key"] ?: ""
-        if (privateKey.isEmpty() || publicKey.isEmpty() || link.host.isEmpty()) return null
+        if (!isValidKey(privateKey) || !isValidKey(publicKey) || link.host.isEmpty()) return null
         val isAwg = scheme == "awg" || scheme == "amneziawg" ||
             hasAmneziaParams(q.keys) || q["obfs"]?.contains("amnezia", true) == true
         val config = ProfileItem.create(
@@ -146,8 +152,8 @@ object AmneziawgFmt {
         config.remarks = link.fragment.ifEmpty { if (isAwg) "AmneziaWG ${link.host}" else "WireGuard ${link.host}" }
         config.server = link.host
         config.serverPort = (link.port ?: 51820).toString()
-        config.secretKey = privateKey
-        config.publicKey = publicKey
+        config.secretKey = privateKey.trim()
+        config.publicKey = publicKey.trim()
         config.preSharedKey = q["presharedkey"] ?: q["preshared_key"] ?: ""
         config.localAddress = q["address"] ?: q["local_address"] ?: q["ip"] ?: ""
         config.dns = q["dns"]
@@ -180,7 +186,7 @@ object AmneziawgFmt {
     fun parseVpnLink(str: String): ProfileItem? {
         val (_, rest) = LinkUtil.splitScheme(str.trim()) ?: return null
         val payload = rest.substringBefore('#')
-        val fragment = if ('#' in rest) Utils.urlDecode(rest.substringAfter('#')) else ""
+        val fragment = if ('#' in rest) Utils.percentDecode(rest.substringAfter('#')) else ""
         val bytes = LinkUtil.decodeBase64Bytes(payload) ?: return null
 
         // 1) plain .conf text (what panel subscriptions emit)
@@ -346,11 +352,13 @@ object AmneziawgFmt {
             publicKey = config.publicKey.orEmpty(),
             presharedKey = config.preSharedKey?.ifEmpty { null },
             endpoint = "${Utils.getIpv6Address(config.server)}:${config.serverPort.orEmpty()}",
-            addresses = splitList(config.localAddress).orEmpty(),
+            addresses = splitList(config.localAddress) ?: listOf("172.16.0.2/32"),
             dns = splitList(config.dns),
             mtu = config.mtu,
             allowedIps = splitList(config.allowedIps),
             keepalive = config.persistentKeepalive,
+            reserved = config.reserved?.split(",")?.mapNotNull { it.trim().toIntOrNull() }
+                ?.takeIf { it.any { v -> v != 0 } },
             jc = config.awgJc,
             jmin = config.awgJmin,
             jmax = config.awgJmax,
