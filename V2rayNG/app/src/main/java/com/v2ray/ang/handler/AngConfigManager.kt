@@ -8,7 +8,10 @@ import com.v2ray.ang.AppConfig
 import com.v2ray.ang.AppConfig.HY2
 import com.v2ray.ang.R
 import com.v2ray.ang.dto.*
+import com.v2ray.ang.fmt.AmneziawgFmt
 import com.v2ray.ang.fmt.CustomFmt
+import com.v2ray.ang.fmt.DnstFmt
+import com.v2ray.ang.fmt.SshFmt
 import com.v2ray.ang.fmt.Hysteria2Fmt
 import com.v2ray.ang.fmt.ShadowsocksFmt
 import com.v2ray.ang.fmt.SocksFmt
@@ -36,20 +39,38 @@ object AngConfigManager {
                 return R.string.toast_none_data
             }
 
-            val config = if (str.startsWith(EConfigType.VMESS.protocolScheme)) {
-                VmessFmt.parse(str)
-            } else if (str.startsWith(EConfigType.SHADOWSOCKS.protocolScheme)) {
-                ShadowsocksFmt.parse(str)
-            } else if (str.startsWith(EConfigType.SOCKS.protocolScheme)) {
-                SocksFmt.parse(str)
-            } else if (str.startsWith(EConfigType.TROJAN.protocolScheme)) {
-                TrojanFmt.parse(str)
-            } else if (str.startsWith(EConfigType.VLESS.protocolScheme)) {
-                VlessFmt.parse(str)
-            } else if (str.startsWith(EConfigType.WIREGUARD.protocolScheme)) {
-                WireguardFmt.parse(str)
-            } else if (str.startsWith(EConfigType.HYSTERIA2.protocolScheme) || str.startsWith(HY2)) {
-                Hysteria2Fmt.parse(str)
+            val line = str.trim()
+            val lower = line.lowercase()
+            val config = if (lower.startsWith(EConfigType.VMESS.protocolScheme)) {
+                VmessFmt.parse(line)
+            } else if (lower.startsWith(EConfigType.SHADOWSOCKS.protocolScheme)) {
+                ShadowsocksFmt.parse(line)
+            } else if (lower.startsWith(EConfigType.SOCKS.protocolScheme)) {
+                SocksFmt.parse(line)
+            } else if (lower.startsWith(EConfigType.TROJAN.protocolScheme)) {
+                TrojanFmt.parse(line)
+            } else if (lower.startsWith(EConfigType.VLESS.protocolScheme)) {
+                VlessFmt.parse(line)
+            } else if (lower.startsWith("ssh://")) {
+                SshFmt.parse(line)
+            } else if (lower.startsWith("vpn://")) {
+                // AmneziaVPN / panel AmneziaWG export
+                AmneziawgFmt.parseVpnLink(line)
+            } else if (lower.startsWith("awg://") || lower.startsWith("amneziawg://") ||
+                lower.startsWith("wg://")
+            ) {
+                AmneziawgFmt.parseLink(line)
+            } else if (lower.startsWith(EConfigType.WIREGUARD.protocolScheme)) {
+                // Amnezia params or a base64 .conf payload => AmneziaWG
+                AmneziawgFmt.parseLink(line) ?: WireguardFmt.parse(line)
+            } else if (lower.startsWith("dnst://")) {
+                DnstFmt.parseDnst(line)
+            } else if (lower.startsWith("dnstt://")) {
+                DnstFmt.parseDnstt(line)
+            } else if (lower.startsWith("slipstream://")) {
+                DnstFmt.parseSlipstream(line)
+            } else if (lower.startsWith(EConfigType.HYSTERIA2.protocolScheme) || lower.startsWith(HY2)) {
+                Hysteria2Fmt.parse(line)
             } else {
                 null
             }
@@ -95,6 +116,10 @@ object AngConfigManager {
                 EConfigType.TROJAN -> TrojanFmt.toUri(config)
                 EConfigType.WIREGUARD -> WireguardFmt.toUri(config)
                 EConfigType.HYSTERIA2 -> Hysteria2Fmt.toUri(config)
+                EConfigType.SSH -> SshFmt.toUri(config)
+                EConfigType.AMNEZIAWG -> AmneziawgFmt.toUri(config)
+                EConfigType.DNSTT -> DnstFmt.toUri(config)
+                EConfigType.SLIPSTREAM -> DnstFmt.toUri(config)
             }
         } catch (e: Exception) {
             e.printStackTrace()
@@ -171,10 +196,11 @@ object AngConfigManager {
             val result = V2rayConfigManager.getV2rayConfig(context, guid)
             if (result.status) {
                 val config = MmkvManager.decodeServerConfig(guid)
-                if (config?.configType == EConfigType.HYSTERIA2) {
+                if (config != null && com.v2ray.ang.util.PluginUtil.isPluginType(config.configType)) {
                     val socksPort = Utils.findFreePort(listOf(100 + SettingsManager.getSocksPort(), 0))
-                    val hy2Config = Hysteria2Fmt.toNativeConfig(config, socksPort)
-                    Utils.setClipboard(context, JsonUtil.toJsonPretty(hy2Config) + "\n" + result.content)
+                    val nativeConfig =
+                        com.v2ray.ang.util.PluginUtil.nativeConfig(config, socksPort)
+                    Utils.setClipboard(context, JsonUtil.toJsonPretty(nativeConfig) + "\n" + result.content)
                     return 0
                 }
                 Utils.setClipboard(context, result.content)
@@ -253,7 +279,22 @@ object AngConfigManager {
 
             val subItem = MmkvManager.decodeSubscription(subid)
             var count = 0
-            servers.lines()
+            // A raw WireGuard/AmneziaWG .conf may be mixed into the body
+            // alongside share links; import it instead of dropping its
+            // lines as unknown schemes.
+            val (confProfiles, restText) = extractConfProfiles(servers)
+            confProfiles.forEach { profile ->
+                profile.subscriptionId = subid
+                val guid = MmkvManager.encodeServerConfig("", profile)
+                if (removedSelectedServer != null &&
+                    profile.server == removedSelectedServer.server &&
+                    profile.serverPort == removedSelectedServer.serverPort
+                ) {
+                    MmkvManager.setSelectServer(guid)
+                }
+                count++
+            }
+            restText.lines()
                 .distinct()
                 .reversed()
                 .forEach {
@@ -307,12 +348,16 @@ object AngConfigManager {
                 e.printStackTrace()
             }
             return 0
-        } else if (server.startsWith("[Interface]") && server.contains("[Peer]")) {
+        } else if (server.contains("[Interface]") && server.contains("[Peer]")) {
             try {
-                val config = WireguardFmt.parseWireguardConfFile(server) ?: return R.string.toast_incorrect_protocol
-                val key = MmkvManager.encodeServerConfig("", config)
-                MmkvManager.encodeServerRaw(key, server)
-                return 1
+                val (profiles, _) = extractConfProfiles(server)
+                if (profiles.isEmpty()) return R.string.toast_incorrect_protocol
+                profiles.forEach { profile ->
+                    profile.subscriptionId = subid
+                    val key = MmkvManager.encodeServerConfig("", profile)
+                    MmkvManager.encodeServerRaw(key, server)
+                }
+                return profiles.size
             } catch (e: Exception) {
                 e.printStackTrace()
             }
@@ -402,5 +447,58 @@ object AngConfigManager {
         subItem.url = url
         MmkvManager.encodeSubscription("", subItem)
         return 1
+    }
+
+    /**
+     * Finds raw WireGuard/AmneziaWG .conf blocks in a subscription or
+     * clipboard body, parses them, and returns them with the remaining
+     * text (conf lines removed) for normal link parsing.
+     */
+    private fun extractConfProfiles(text: String): Pair<List<ProfileItem>, String> {
+        if (!text.contains("[Interface]", ignoreCase = true)) {
+            return emptyList<ProfileItem>() to text
+        }
+        val profiles = mutableListOf<ProfileItem>()
+        val rest = StringBuilder()
+        val conf = StringBuilder()
+        var inConf = false
+        fun flushConf() {
+            if (conf.isNotEmpty()) {
+                AmneziawgFmt.parseConf(conf.toString())?.let { profiles.add(it) }
+                conf.setLength(0)
+            }
+            inConf = false
+        }
+        text.lines().forEach { line ->
+            val trimmed = line.trim()
+            val isSection = trimmed.startsWith("[") && trimmed.endsWith("]")
+            val isConfLine = isSection ||
+                (inConf && (trimmed.isEmpty() || trimmed.startsWith("#") ||
+                    trimmed.startsWith(";") || trimmed.contains("=")))
+            when {
+                trimmed.equals("[Interface]", ignoreCase = true) -> {
+                    flushConf()
+                    inConf = true
+                    conf.appendLine(line)
+                }
+                inConf && isConfLine && !isLinkLine(trimmed) -> conf.appendLine(line)
+                else -> {
+                    if (inConf) flushConf()
+                    rest.appendLine(line)
+                }
+            }
+        }
+        flushConf()
+        return profiles to rest.toString()
+    }
+
+    private fun isLinkLine(line: String): Boolean {
+        val lower = line.lowercase()
+        return listOf(
+            "vmess://", "vless://", "ss://", "trojan://", "socks://",
+            "http://", "https://", "wireguard://", "hysteria2://", "hy2://",
+            "ssh://", "vpn://", "awg://", "amneziawg://", "wg://",
+            "dnst://", "dnstt://", "slipstream://"
+        ).any { lower.startsWith(it) }
     }
 }
