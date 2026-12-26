@@ -207,7 +207,8 @@ object SpeedtestUtil {
 
             var stream: Socket = socket
             if (isTls) {
-                val ssl = javax.net.ssl.SSLSocketFactory.getDefault()
+                val ssl = (javax.net.ssl.SSLSocketFactory.getDefault()
+                    as javax.net.ssl.SSLSocketFactory)
                     .createSocket(socket, host, destPort, true) as javax.net.ssl.SSLSocket
                 ssl.soTimeout = timeoutMs
                 try {
