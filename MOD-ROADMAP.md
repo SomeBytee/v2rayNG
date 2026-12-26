@@ -152,3 +152,4 @@ so uninstall the previous CI build before installing a newer one.
   uninstall → install → restore. Once the owner adds APP_KEYSTORE_*
   secrets (stable key), updates install over the top in one tap.
   Source-code/feedback links repointed to SomeBytee/v2rayNG.
+  (Mod4 release publish retry after concurrent-run race.)
