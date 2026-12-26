@@ -104,9 +104,15 @@ Hysteria 1 is next.
 ## Builds
 
 GitHub Actions (`.github/workflows/build.yml`) builds the APK on pushes to
-`1.9.39-mod`. Until the fork owner adds their own `APP_KEYSTORE_*` secrets,
-CI produces a **debug-signed** APK: installable, but each run uses a fresh
-debug key, so uninstall the previous CI build before installing a newer one.
+`1.9.39-mod` and publishes it to the repository **Releases** page. The
+release name comes from `versionName` in `V2rayNG/app/build.gradle.kts`:
+`1.9.39-mod2` becomes tag `1.9.39-mod2`, title **v2rayNG 1.9.39 Mod2**,
+assets like `v2rayNG_1.9.39-Mod2_arm64-v8a.apk`. Bump `versionName` to
+`-mod3`, `-mod4`, ... for each new release; pushing again with the same
+version refreshes that release's APKs instead of creating a duplicate.
+Until the fork owner adds their own `APP_KEYSTORE_*` secrets, CI produces
+a **debug-signed** APK: installable, but each run uses a fresh debug key,
+so uninstall the previous CI build before installing a newer one.
 
 ## Status
 
