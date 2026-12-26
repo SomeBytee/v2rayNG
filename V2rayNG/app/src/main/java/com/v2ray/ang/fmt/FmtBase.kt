@@ -26,8 +26,10 @@ open class FmtBase {
     }
 
     fun getQueryParam(uri: URI): Map<String, String> {
-        return uri.rawQuery.split("&")
-            .associate { it.split("=").let { (k, v) -> k to Utils.urlDecode(v) } }
+        return uri.rawQuery.split("&").mapNotNull {
+            val eq = it.indexOf('=')
+            if (eq < 0) it to "" else it.substring(0, eq) to Utils.percentDecode(it.substring(eq + 1))
+        }.toMap()
     }
 
     fun getItemFormQuery(config: ProfileItem, queryParam: Map<String, String>, allowInsecure: Boolean) {
