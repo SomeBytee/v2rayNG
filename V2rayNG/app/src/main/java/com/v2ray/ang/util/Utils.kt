@@ -284,6 +284,22 @@ object Utils {
         }
     }
 
+    /** Percent-decode only: '+' stays '+' (base64 keys in links!). */
+    fun percentDecode(url: String): String {
+        if (!url.contains('%')) return url
+        val bytes = java.io.ByteArrayOutputStream()
+        var i = 0
+        while (i < url.length) {
+            val c = url[i]
+            if (c == '%' && i + 2 < url.length) {
+                val hex = url.substring(i + 1, i + 3).toIntOrNull(16)
+                if (hex != null) { bytes.write(hex); i += 3; continue }
+            }
+            bytes.write(c.toString().toByteArray(Charsets.UTF_8)); i++
+        }
+        return String(bytes.toByteArray(), Charsets.UTF_8)
+    }
+
     fun urlDecode(url: String): String {
         return try {
             URLDecoder.decode(url, Charsets.UTF_8.toString())
