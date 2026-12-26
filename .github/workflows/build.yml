@@ -2,16 +2,16 @@ name: Build APK
 
 on:
   workflow_dispatch:
-    inputs:
-      release_tag:
-        required: false
-        type: string
   push:
     branches:
       # Mod branch only. Note: pushes to master in the fork still use
       # master's own copy of this workflow, so this does not stop master CI;
       # disable the workflow in Actions settings if that ever matters.
       - 1.9.39-mod
+
+# Needed so the publish step can create the ModN release/tag and upload APKs.
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -209,11 +209,72 @@ jobs:
           ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*x86*.apk
           ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/debug/*x86*.apk
 
-    - name: Upload to release
-      uses: svenstaro/upload-release-action@v2
-      if: github.event.inputs.release_tag != '' && env.HAS_APP_KEYSTORE == 'true'
-      with:
-        file: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*playstore*/release/*.apk
-        tag: ${{ github.event.inputs.release_tag }}
-        file_glob: true
-        prerelease: true
+    # Publish to the Releases page with an identifiable ModN name, derived
+    # from versionName in build.gradle.kts: 1.9.39-mod2 -> tag 1.9.39-mod2,
+    # title "v2rayNG 1.9.39 Mod2", assets v2rayNG_1.9.39-Mod2_<abi>.apk
+    # (fdroid variants keep their -fdroid marker). Idempotent: if the
+    # release already exists (e.g. a rebuild of the same ModN), assets are
+    # replaced with --clobber instead of failing the job. Works for
+    # debug-signed builds too; the notes say so when no keystore secret is
+    # configured. Bump versionName to -mod3, -mod4, ... for each new
+    # release; pushes that keep the same versionName refresh that release.
+    - name: Publish GitHub Release (ModN)
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        VERSION=$(grep -oE 'versionName = "[^"]+"' V2rayNG/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+        BASE="${VERSION%-mod*}"
+        NUM="${VERSION##*-mod}"
+        if [ "$BASE" = "$VERSION" ] || ! printf '%s' "$NUM" | grep -qE '^[0-9]+$'; then
+          echo "::error::versionName '$VERSION' does not match <base>-mod<N>; cannot derive ModN release name."
+          exit 1
+        fi
+        TAG="$VERSION"
+        TITLE="v2rayNG $BASE Mod$NUM"
+        echo "Publishing release: tag=$TAG title='$TITLE'"
+
+        mkdir -p release-apks
+        shopt -s nullglob globstar
+        count=0
+        for apk in V2rayNG/app/build/outputs/apk/**/release/*.apk \
+                   V2rayNG/app/build/outputs/apk/**/debug/*.apk; do
+          name=$(basename "$apk")
+          # v2rayNG_1.9.39-mod2_arm64-v8a.apk -> v2rayNG_1.9.39-Mod2_arm64-v8a.apk
+          renamed="${name/_${VERSION}/_${BASE}-Mod${NUM}}"
+          cp "$apk" "release-apks/$renamed"
+          count=$((count + 1))
+        done
+        if [ "$count" -eq 0 ]; then
+          echo "::error::No APKs found under V2rayNG/app/build/outputs/apk; nothing to publish."
+          exit 1
+        fi
+        ls -l release-apks
+
+        {
+          echo "Modified v2rayNG based on upstream **$BASE**, build **Mod$NUM**."
+          echo
+          echo "- Package \`com.v2ray.ang.mod\` (**v2rayNG Mod**) — installs alongside the original app; original profiles are untouched."
+          echo "- Most phones need the **arm64-v8a** APK. The \`-fdroid\` files are the F-Droid flavor."
+          echo "- Commit: $GITHUB_SHA"
+          if [ "$HAS_APP_KEYSTORE" = "true" ]; then
+            echo "- Signed with the fork owner's release key."
+          else
+            echo "- **Debug-signed build** (no release keystore configured): each CI build uses a fresh debug key, so **uninstall the previous Mod build before installing this one**. Your original v2rayNG app is not affected."
+          fi
+          echo
+          echo "See MOD-ROADMAP.md in the repository for what this mod adds."
+        } > release-notes.md
+
+        if gh release view "$TAG" >/dev/null 2>&1; then
+          echo "Release $TAG already exists; replacing assets."
+          gh release upload "$TAG" release-apks/*.apk --clobber
+          gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md
+        else
+          gh release create "$TAG" release-apks/*.apk \
+            --target "$GITHUB_SHA" \
+            --title "$TITLE" \
+            --notes-file release-notes.md
+        fi
+        gh release view "$TAG" --json url --jq .url
