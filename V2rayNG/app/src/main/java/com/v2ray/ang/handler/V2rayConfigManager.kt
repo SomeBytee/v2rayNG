@@ -49,6 +49,7 @@ import com.v2ray.ang.fmt.VlessFmt
 import com.v2ray.ang.fmt.VmessFmt
 import com.v2ray.ang.fmt.WireguardFmt
 import com.v2ray.ang.util.JsonUtil
+import com.v2ray.ang.util.PluginUtil
 import com.v2ray.ang.util.Utils
 
 object V2rayConfigManager {
@@ -95,7 +96,7 @@ object V2rayConfigManager {
 
         inbounds(v2rayConfig)
 
-        val isPlugin = config.configType == EConfigType.HYSTERIA2
+        val isPlugin = PluginUtil.isPluginType(config.configType)
         val retOut = outbounds(v2rayConfig, config, isPlugin) ?: return result
         val retMore = moreOutbounds(v2rayConfig, config.subscriptionId, isPlugin)
 
@@ -641,6 +642,12 @@ object V2rayConfigManager {
             EConfigType.WIREGUARD -> WireguardFmt.toOutbound(profileItem)
             EConfigType.HYSTERIA2 -> Hysteria2Fmt.toOutbound(profileItem)
             EConfigType.HTTP -> HttpFmt.toOutbound(profileItem)
+            // Plugin sidecar types are handled via the loopback SOCKS
+            // outbound in outbounds(); they have no Xray outbound.
+            EConfigType.SSH,
+            EConfigType.AMNEZIAWG,
+            EConfigType.DNSTT,
+            EConfigType.SLIPSTREAM -> null
         }
 
     }
