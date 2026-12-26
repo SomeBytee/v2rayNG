@@ -139,3 +139,4 @@ so uninstall the previous CI build before installing a newer one.
   delays cut. QR/clipboard/subscription all share one parser;
   http:// and socks5:// import added, HTTP share/QR export added,
   oversized QR falls back to copying the link.
+
