@@ -13,7 +13,11 @@ enum class EConfigType(val value: Int, val protocolScheme: String) {
     WIREGUARD(7, AppConfig.WIREGUARD),
 //    TUIC(8, AppConfig.TUIC),
     HYSTERIA2(9, AppConfig.HYSTERIA2),
-    HTTP(10, AppConfig.HTTP);
+    HTTP(10, AppConfig.HTTP),
+    SSH(11, AppConfig.SSH),
+    AMNEZIAWG(12, AppConfig.AMNEZIAWG),
+    DNSTT(13, AppConfig.DNSTT),
+    SLIPSTREAM(14, AppConfig.SLIPSTREAM);
 
     companion object {
         fun fromInt(value: Int) = entries.firstOrNull { it.value == value }
