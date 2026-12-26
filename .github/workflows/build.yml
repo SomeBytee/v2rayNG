@@ -2,98 +2,167 @@ name: Build APK
 
 on:
   workflow_dispatch:
-    inputs:
-      release_tag:
-        required: false
-        type: string
   push:
     branches:
-      - master
+      # Mod branch only. Note: pushes to master in the fork still use
+      # master's own copy of this workflow, so this does not stop master CI;
+      # disable the workflow in Actions settings if that ever matters.
+      - 1.9.39-mod
 
+# Needed so the publish step can create the ModN release/tag and upload APKs.
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      NDK_VERSION: '30.0.16248370'
+      # The secrets context is not available in step `if:` conditions, so
+      # expose keystore presence as a plain env flag ('true'/'false') here
+      # and test that in `if:` instead.
+      HAS_APP_KEYSTORE: ${{ secrets.APP_KEYSTORE_BASE64 != '' }}
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@v4
       with:
         submodules: 'recursive'
         fetch-depth: '0'
-        persist-credentials: false
 
-    - name: Setup Android SDK
-      uses: android-actions/setup-android@v4
-      with:
-        log-accepted-android-sdk-licenses: false
-        cmdline-tools-version: '14742923'
-        packages: 'platforms;android-37.1 build-tools;37.0.0 platform-tools'
-
-    - name: Install NDK
-      run: |
-        echo "y" | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-          --channel=0 \
-          --install "ndk;$NDK_VERSION"
-        echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> $GITHUB_ENV
-
-    - name: Restore cached libhevtun
-      id: cache-libhevtun-restore
-      uses: actions/cache/restore@v6
+    - name: Restore cached libtun2socks
+      id: cache-libtun2socks-restore
+      uses: actions/cache/restore@v4
       with:
         path: ${{ github.workspace }}/libs
-        key: libhevtun-${{ runner.os }}-${{ env.NDK_HOME }}-${{ hashFiles('.git/modules/hev-socks5-tunnel/HEAD') }}-${{ hashFiles('compile-hevtun.sh') }}
+        key: libtun2socks-${{ runner.os }}-${{ hashFiles('.git/modules/badvpn/HEAD') }}-${{ hashFiles('.git/modules/libancillary/HEAD') }}
 
-    - name: Build libhevtun
-      if: steps.cache-libhevtun-restore.outputs.cache-hit != 'true'
+    - name: Setup Android NDK
+      uses: nttld/setup-ndk@v1
+      id: setup-ndk
+      # Same version as https://gitlab.com/fdroid/fdroiddata/metadata/com.v2ray.ang.yml
+      with:
+        ndk-version: r27
+        add-to-path: true
+        link-to-sdk: true
+        local-cache: true
+
+    - name: Restore Android Symlinks
       run: |
-        bash compile-hevtun.sh
-    
-    - name: Save libhevtun
-      if: steps.cache-libhevtun-restore.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v6
+        directory="${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        find "$directory" -type l | while read link; do
+            current_target=$(readlink "$link")
+            new_target="$directory/$(basename "$current_target")"
+            ln -sf "$new_target" "$link"
+            echo "Changed $(basename "$link") from $current_target to $new_target"
+        done
+
+    - name: Build libtun2socks
+      if: steps.cache-libtun2socks-restore.outputs.cache-hit != 'true'
+      run: |
+        bash compile-tun2socks.sh
+        tar -xvzf libtun2socks.so.tgz
+      env:
+        NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+
+    - name: Save libtun2socks
+      if: steps.cache-libtun2socks-restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
       with:
         path: ${{ github.workspace }}/libs
-        key: libhevtun-${{ runner.os }}-${{ env.NDK_HOME }}-${{ hashFiles('.git/modules/hev-socks5-tunnel/HEAD') }}-${{ hashFiles('compile-hevtun.sh') }}
+        key: libtun2socks-${{ runner.os }}-${{ hashFiles('.git/modules/badvpn/HEAD') }}-${{ hashFiles('.git/modules/libancillary/HEAD') }}
 
-    - name: Copy libhevtun
+    - name: Copy libtun2socks
       run: |
         cp -r ${{ github.workspace }}/libs ${{ github.workspace }}/V2rayNG/app
 
     - name: Fetch AndroidLibXrayLite tag
       run: |
         pushd AndroidLibXrayLite
-        # The aar is downloaded from the release for this tag, so the submodule
-        # has to sit exactly on it. `--abbrev=0` fell back to the nearest older
-        # tag, shipping a core that did not match the submodule source.
-        if ! CURRENT_TAG=$(git describe --tags --exact-match 2>/dev/null); then
-          echo "::error::AndroidLibXrayLite is at $(git rev-parse --short HEAD), which is not a tagged release, so there is no aar that matches it. Tag and release it first."
-          exit 1
-        fi
+        CURRENT_TAG=$(git describe --tags --abbrev=0)
         echo "Current tag in this repo: $CURRENT_TAG"
         echo "CURRENT_TAG=$CURRENT_TAG" >> $GITHUB_ENV
         popd
 
     - name: Download libv2ray
-      uses: robinraju/release-downloader@v1.13
+      uses: robinraju/release-downloader@v1
       with:
         repository: '2dust/AndroidLibXrayLite'
         tag: ${{ env.CURRENT_TAG }}
         fileName: 'libv2ray.aar'
         out-file-path: V2rayNG/app/libs/
 
+    - name: Restore cached libhysteria2
+      id: cache-libhysteria2-restore
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ github.workspace }}/hysteria/libs
+        key: libhysteria2-${{ runner.os }}-${{ hashFiles('.git/modules/hysteria/HEAD') }}-${{ hashFiles('libhysteria2.sh') }}
+
+    - name: Setup Golang
+      if: steps.cache-libhysteria2-restore.outputs.cache-hit != 'true'
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: 'AndroidLibXrayLite/go.mod'
+
+    - name: Build libhysteria2
+      if: steps.cache-libhysteria2-restore.outputs.cache-hit != 'true'
+      run: |
+        bash libhysteria2.sh
+      env:
+        ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+
+    - name: Save libhysteria2
+      if: steps.cache-libhysteria2-restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ github.workspace }}/hysteria/libs
+        key: libhysteria2-${{ runner.os }}-${{ hashFiles('.git/modules/hysteria/HEAD') }}-${{ hashFiles('libhysteria2.sh') }}
+
+    - name: Copy libhysteria2
+      run: |
+        cp -r ${{ github.workspace }}/hysteria/libs ${{ github.workspace }}/V2rayNG/app
+
+    # Mod plugin hook: native sidecars for added protocols (SSH, DNSTT,
+    # Slipstream, Hysteria1, AmneziaWG) are built by a repo script so the
+    # plugin build can change without editing this workflow file. The script
+    # must copy its lib*.so outputs into V2rayNG/app/libs/<abi>/.
+    - name: Setup Golang for mod plugins
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: 'AndroidLibXrayLite/go.mod'
+
+    - name: Build mod plugins
+      run: |
+        if [ -f .github/scripts/build-plugins.sh ]; then
+          bash .github/scripts/build-plugins.sh
+        else
+          echo "No .github/scripts/build-plugins.sh yet; skipping mod plugins."
+        fi
+      env:
+        ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+
     - name: Setup Java
-      uses: actions/setup-java@v6
+      uses: actions/setup-java@v4
       with:
         distribution: 'temurin'
         java-version: '21'
 
+    - name: Setup Android environment
+      uses: android-actions/setup-android@v3
+      with:
+        # v3 defaults to 'tools platform-tools', but Google removed the
+        # legacy 'tools' SDK package, so sdkmanager now fails the step.
+        packages: platform-tools
+
+    # Signing: upstream builds use keystore secrets that this fork does not
+    # have. If the fork owner adds their own APP_KEYSTORE_* secrets, the
+    # signed release path below is used; otherwise the build falls back to
+    # a debug-signed APK (installable, but each CI run uses a fresh debug
+    # key, so uninstall before installing a newer CI build).
     - name: Decode Keystore
-      uses: timheuer/base64-to-file@v2.0.0
+      if: env.HAS_APP_KEYSTORE == 'true'
+      uses: timheuer/base64-to-file@v1
       id: android_keystore
       with:
         fileName: "android_keystore.jks"
@@ -102,69 +171,110 @@ jobs:
     - name: Build APK
       run: |
         cd ${{ github.workspace }}/V2rayNG
-        echo "sdk.dir=${ANDROID_HOME}" > local.properties
         chmod 755 gradlew
-        ./gradlew licenseFdroidReleaseReport -PNDK_VERSION="$NDK_VERSION"
-        ./gradlew assembleRelease -PNDK_VERSION="$NDK_VERSION" -Pandroid.injected.signing.store.file=${{ steps.android_keystore.outputs.filePath }} -Pandroid.injected.signing.store.password=${{ secrets.APP_KEYSTORE_PASSWORD }} -Pandroid.injected.signing.key.alias=${{ secrets.APP_KEYSTORE_ALIAS }} -Pandroid.injected.signing.key.password=${{ secrets.APP_KEY_PASSWORD }}
-    
+        ./gradlew licenseFdroidReleaseReport
+        if [ -n "${{ secrets.APP_KEYSTORE_BASE64 }}" ]; then
+          ./gradlew assembleRelease -Pandroid.injected.signing.store.file=${{ steps.android_keystore.outputs.filePath }} -Pandroid.injected.signing.store.password=${{ secrets.APP_KEYSTORE_PASSWORD }} -Pandroid.injected.signing.key.alias=${{ secrets.APP_KEYSTORE_ALIAS }} -Pandroid.injected.signing.key.password=${{ secrets.APP_KEY_PASSWORD }}
+        else
+          echo "::warning::No APP_KEYSTORE_BASE64 secret in this fork; building debug-signed APK instead of signed release."
+          ./gradlew assembleDebug
+        fi
+      env:
+        ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+
     - name: Upload arm64-v8a APK
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@v4
       if: ${{  success() }}
       with:
         name: arm64-v8a
-        path: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*arm64-v8a*.apk
+        path: |
+          ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*arm64-v8a*.apk
+          ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/debug/*arm64-v8a*.apk
 
     - name: Upload armeabi-v7a APK
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@v4
       if: ${{  success() }}
       with:
         name: armeabi-v7a
-        path: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*armeabi-v7a*.apk
+        path: |
+          ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*armeabi-v7a*.apk
+          ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/debug/*armeabi-v7a*.apk
 
     - name: Upload x86 APK
-      uses: actions/upload-artifact@v7
+      uses: actions/upload-artifact@v4
       if: ${{  success() }}
       with:
         name: x86-apk
-        path: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*x86*.apk
+        path: |
+          ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*x86*.apk
+          ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/debug/*x86*.apk
 
-    - name: Upload universal APK
-      uses: actions/upload-artifact@v7
-      if: ${{ success() }}
-      with:
-        name: universal-apk
-        path: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*universal*.apk
+    # Publish to the Releases page with an identifiable ModN name, derived
+    # from versionName in build.gradle.kts: 1.9.39-mod2 -> tag 1.9.39-mod2,
+    # title "v2rayNG 1.9.39 Mod2", assets v2rayNG_1.9.39-Mod2_<abi>.apk
+    # (fdroid variants keep their -fdroid marker). Idempotent: if the
+    # release already exists (e.g. a rebuild of the same ModN), assets are
+    # replaced with --clobber instead of failing the job. Works for
+    # debug-signed builds too; the notes say so when no keystore secret is
+    # configured. Bump versionName to -mod3, -mod4, ... for each new
+    # release; pushes that keep the same versionName refresh that release.
+    - name: Publish GitHub Release (ModN)
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        VERSION=$(grep -oE 'versionName = "[^"]+"' V2rayNG/app/build.gradle.kts | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')
+        BASE="${VERSION%-mod*}"
+        NUM="${VERSION##*-mod}"
+        if [ "$BASE" = "$VERSION" ] || ! printf '%s' "$NUM" | grep -qE '^[0-9]+$'; then
+          echo "::error::versionName '$VERSION' does not match <base>-mod<N>; cannot derive ModN release name."
+          exit 1
+        fi
+        TAG="$VERSION"
+        TITLE="v2rayNG $BASE Mod$NUM"
+        echo "Publishing release: tag=$TAG title='$TITLE'"
 
-  sign-and-release:
-    needs: build
-    runs-on: ubuntu-26.04
-    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
-    permissions:
-      contents: write # upload-release-action uploads the APKs, their signatures and the public key to the release
+        mkdir -p release-apks
+        shopt -s nullglob globstar
+        count=0
+        for apk in V2rayNG/app/build/outputs/apk/**/release/*.apk \
+                   V2rayNG/app/build/outputs/apk/**/debug/*.apk; do
+          name=$(basename "$apk")
+          # v2rayNG_1.9.39-mod2_arm64-v8a.apk -> v2rayNG_1.9.39-Mod2_arm64-v8a.apk
+          renamed="${name/_${VERSION}/_${BASE}-Mod${NUM}}"
+          cp "$apk" "release-apks/$renamed"
+          count=$((count + 1))
+        done
+        if [ "$count" -eq 0 ]; then
+          echo "::error::No APKs found under V2rayNG/app/build/outputs/apk; nothing to publish."
+          exit 1
+        fi
+        ls -l release-apks
 
-    steps:
-      - name: Download APK artifacts
-        uses: actions/download-artifact@v8
-        with:
-          path: release
+        {
+          echo "Modified v2rayNG based on upstream **$BASE**, build **Mod$NUM**."
+          echo
+          echo "- Package \`com.v2ray.ang.mod\` (**v2rayNG Mod**) — installs alongside the original app; original profiles are untouched."
+          echo "- Most phones need the **arm64-v8a** APK. The \`-fdroid\` files are the F-Droid flavor."
+          echo "- Commit: $GITHUB_SHA"
+          if [ "$HAS_APP_KEYSTORE" = "true" ]; then
+            echo "- Signed with the fork owner's release key."
+          else
+            echo "- **Debug-signed build** (no release keystore configured): each CI build uses a fresh debug key, so **uninstall the previous Mod build before installing this one**. Your original v2rayNG app is not affected."
+          fi
+          echo
+          echo "See MOD-ROADMAP.md in the repository for what this mod adds."
+        } > release-notes.md
 
-      - name: Sign APK files
-        run: |
-          printf '%s' "${{ secrets.GPG_PRIVATE_KEY }}" | gpg --batch --import
-          KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')
-          mkdir -p release-files
-
-          find release -type f -name '*.apk' | while read apk; do
-            cp "$apk" release-files/
-            gpg --batch --yes --local-user "$KEY" --detach-sign --output "release-files/$(basename "$apk").sig" "$apk"
-          done
-
-          gpg --armor --export "$KEY" > release-files/v2rayN-public-key.asc
-
-      - name: Upload APKs, signatures and public key to release
-        uses: svenstaro/upload-release-action@v2
-        with:
-          file: release-files/*
-          tag: ${{ inputs.release_tag }}
-          file_glob: true
-          prerelease: true
+        if gh release view "$TAG" >/dev/null 2>&1; then
+          echo "Release $TAG already exists; replacing assets."
+          gh release upload "$TAG" release-apks/*.apk --clobber
+          gh release edit "$TAG" --title "$TITLE" --notes-file release-notes.md
+        else
+          gh release create "$TAG" release-apks/*.apk \
+            --target "$GITHUB_SHA" \
+            --title "$TITLE" \
+            --notes-file release-notes.md
+        fi
+        gh release view "$TAG" --json url --jq .url
