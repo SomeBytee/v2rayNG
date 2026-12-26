@@ -29,6 +29,7 @@ object PluginBeans {
         val mtu: Int? = null,
         val allowedIps: List<String>? = null,
         val keepalive: Int? = null,
+        val reserved: List<Int>? = null,
         val jc: Int? = null,
         val jmin: Int? = null,
         val jmax: Int? = null,
