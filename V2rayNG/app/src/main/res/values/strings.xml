@@ -350,4 +350,43 @@
         <item>Not Bypass</item>
     </string-array>
 
+    <string name="menu_item_import_config_manually_ssh">Type manually[SSH]</string>
+    <string name="menu_item_import_config_manually_amneziawg">Type manually[AmneziaWG]</string>
+    <string name="menu_item_import_config_manually_dnstt">Type manually[DNSTT]</string>
+    <string name="menu_item_import_config_manually_slipstream">Type manually[Slipstream]</string>
+    <string name="server_lab_username">username</string>
+    <string name="server_lab_password">password</string>
+    <string name="server_lab_ssh_private_key">SSH private key (PEM, optional)</string>
+    <string name="server_lab_ssh_passphrase">private key passphrase (optional)</string>
+    <string name="server_lab_ssh_host_key">host key fingerprint SHA256:… (optional, pins server)</string>
+    <string name="server_lab_dns">DNS</string>
+    <string name="server_lab_allowed_ips">allowed IPs</string>
+    <string name="server_lab_keepalive">persistent keepalive (s)</string>
+    <string name="server_lab_awg_jc">Jc</string>
+    <string name="server_lab_awg_jmin">Jmin</string>
+    <string name="server_lab_awg_jmax">Jmax</string>
+    <string name="server_lab_awg_s1">S1</string>
+    <string name="server_lab_awg_s2">S2</string>
+    <string name="server_lab_awg_s3">S3</string>
+    <string name="server_lab_awg_s4">S4</string>
+    <string name="server_lab_awg_h1">H1</string>
+    <string name="server_lab_awg_h2">H2</string>
+    <string name="server_lab_awg_h3">H3</string>
+    <string name="server_lab_awg_h4">H4</string>
+    <string name="server_lab_awg_i1">I1</string>
+    <string name="server_lab_awg_i2">I2</string>
+    <string name="server_lab_awg_i3">I3</string>
+    <string name="server_lab_awg_i4">I4</string>
+    <string name="server_lab_awg_i5">I5</string>
+    <string name="server_lab_dnstt_pubkey">server public key (hex)</string>
+    <string name="server_lab_resolver_mode">resolver mode</string>
+    <string name="server_lab_resolver">resolver (host:port, or DoH URL)</string>
+    <string name="server_lab_resolvers">resolvers (comma separated host:port)</string>
+    <string name="server_lab_congestion">congestion control</string>
+    <string name="server_lab_keepalive_ms">keepalive interval (ms)</string>
+    <string name="server_lab_cert">server certificate PEM (optional)</string>
+    <string name="server_lab_inner_type">inner service type</string>
+    <string name="server_lab_inner_user">inner username</string>
+    <string name="server_lab_inner_password">inner password</string>
+    <string name="server_lab_inner_method">inner Shadowsocks method</string>
 </resources>
