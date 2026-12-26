@@ -1,9 +1,9 @@
 package com.v2ray.ang.dto
 
 /**
- * JSON configs handed to the mod plugin sidecars (libssh.so, libawg.so,
- * libdnstt.so, libslipstream.so). Field names must match the Go structs
- * in mod-plugins/cmd/*.
+ * JSON configs handed to the mod plugin sidecars (libssh, libawg,
+ * libdnstt, libslipstream). Field names must match the Go structs
+ * under mod-plugins/cmd/.
  */
 object PluginBeans {
 
