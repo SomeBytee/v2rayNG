@@ -26,14 +26,62 @@ Verified in the 1.9.39 source:
 - **XHTTP** and **HTTPUpgrade** transports
 - **Reality** security
 
-## To be added
+## Added in Phase 2 (1.9.39-mod2)
 
-- **SSH** tunnel
-- **Hysteria 1**
-- **AmneziaWG** (`.conf` import, Jc/Jmin/Jmax/S1/S2/H1–H4 parameters)
-- **DNSTT** (DNS tunnel; server forwards to a fixed SOCKS/SSH service, so the
-  profile also carries the inner SOCKS/SSH login; TCP only)
-- **Slipstream** (DNS tunnel, same fixed-endpoint chaining as DNSTT)
+- **SSH** (`EConfigType` 11) — Go sidecar `libssh.so`
+  (`golang.org/x/crypto/ssh`), password and/or private-key auth,
+  loopback SOCKS5 (TCP only), keepalive + reconnect, optional pinned
+  host-key fingerprint (otherwise first-seen key is logged, TOFU).
+- **AmneziaWG** (12) — Go sidecar `libawg.so` on
+  `github.com/amnezia-vpn/amneziawg-go` v0.2.19 userspace netstack
+  (no TUN/root), SOCKS5 TCP + UDP, DNS resolved inside the tunnel.
+  Supports Jc/Jmin/Jmax, S1–S4, H1–H4 (incl. ranges), I1–I5
+  (AmneziaWG 2.0). AmneziaWG 3.0 extras (HeaderProtectionKey,
+  RandomTrailers) are not in this core yet.
+- **DNSTT** (13) — Go sidecar `libdnstt.so` (dnstt client code,
+  CC0, adapted in `mod-plugins/internal/dnsttclient`), resolver modes
+  UDP / DoH / DoT with uTLS camouflage for DoH/DoT.
+- **Slipstream** (14) — Go sidecar `libslipstream.so` on
+  `github.com/aminsaedi/dns-go-core` (Go port of slipstream,
+  wire-compatible with the original C implementation), BBR/DCUBIC,
+  multiple resolvers. This core cannot enforce certificate pinning
+  yet; a profile cert is stored/exported but not verified.
+
+DNSTT and Slipstream servers forward to ONE fixed upstream service, so
+each profile also carries the inner backend login (SOCKS5, SSH, or
+Shadowsocks AEAD) which the sidecar speaks over tunnel streams.
+TCP only for SSH/DNSTT/Slipstream (UDP ASSOCIATE is rejected);
+AmneziaWG carries UDP too.
+
+Still to be added: **Hysteria 1**.
+
+## Link formats
+
+Import (clipboard / QR / subscription all share one parser):
+
+- `ssh://user:password@host:port#name`,
+  `ssh://user@host:port?privatekey=<base64url(PEM)>&passphrase=..&hostkey=SHA256:..#name`
+- `vpn://<base64url(.conf)>` — panel AmneziaWG export (plain conf);
+  also AmneziaVPN `vpn://<base64url(qCompress(JSON))>` exports
+- `awg://` / `amneziawg://<base64url(.conf)>#name` and query form
+  `awg://<privateKey>@host:port?publickey=..&address=..&dns=..&mtu=..&jc=..&s3=..&h1=..&i1=..#name`
+- `wg://host:port?private_key=..&public_key=..&jc=..#name` (Throne style)
+- `wireguard://...` carrying Amnezia params, or a base64 `.conf`
+- raw WireGuard/AmneziaWG `.conf` text, alone or mixed into a
+  subscription body (Amnezia params => AmneziaWG profile)
+- `dnst://<domain>/<dnstt|slipstream>/<socks|ssh|shadowsocks>?pubkey=..&user=..&password=..#name`
+  and `dnst://<base64url(JSON)>` (net2share dnst-url-spec)
+- `DNSTT://<pubkey-hex>@<domain>:53?dns=<resolver>#name`,
+  `SLIPSTREAM://[user:pass@]<domain>:53?dns=<resolver>[,<resolver>]#name`
+  (Slipstreamplus forms)
+- `dnstt://<domain>?pubkey=..&dns=..|doh=..|dot=..&inner=socks|ssh|shadowsocks&user=..&password=..`
+- `slipstream://<domain>?dns=..&cc=bbr|dcubic&cert=<base64url(DER)>&inner=..&user=..`
+
+Export/share: `ssh://...` as above; AmneziaWG as
+`awg://<base64url(.conf)>#name`; DNSTT/Slipstream as the `dnst://`
+human form plus extension params `dns=` / `doh=` / `dot=` / `cc=` /
+`keepalive=` carrying the resolver choice (the dnst spec leaves the
+resolver to the client; unknown params are ignored by other clients).
 
 ## Architecture
 
@@ -50,7 +98,8 @@ they are never committed as binaries. New profile types get new
 `EConfigType` values (11+) without renumbering existing ones, so stored
 profiles stay valid.
 
-Suggested order: SSH → Hysteria 1 → AmneziaWG → DNSTT → Slipstream.
+Phase 2 added SSH, AmneziaWG, DNSTT and Slipstream together;
+Hysteria 1 is next.
 
 ## Builds
 
@@ -63,5 +112,10 @@ debug key, so uninstall the previous CI build before installing a newer one.
 
 - Phase 1 (2026-12-26): package/label rename done (`com.v2ray.ang.mod`,
   **v2rayNG Mod**, version `1.9.39-mod1`), CI workflow committed and GitHub
-  Actions enabled in the fork. First CI build of the renamed app follows from
-  this commit; SSH is the next phase once that build is verified on-device.
+  Actions enabled in the fork. First green debug-signed APK built.
+- Phase 2 (2026-12-26): SSH, AmneziaWG, DNSTT and Slipstream added
+  end-to-end (profile types 11–14, add/edit forms, import/export
+  links, Go sidecars in `mod-plugins/` built by
+  `.github/scripts/build-plugins.sh`), version `1.9.39-mod2`.
+  Subscription `vpn://` Amnezia entries now import instead of being
+  dropped as an unknown scheme.
