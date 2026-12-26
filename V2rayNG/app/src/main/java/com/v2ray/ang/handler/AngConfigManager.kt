@@ -12,6 +12,7 @@ import com.v2ray.ang.fmt.AmneziawgFmt
 import com.v2ray.ang.fmt.CustomFmt
 import com.v2ray.ang.fmt.DnstFmt
 import com.v2ray.ang.fmt.SshFmt
+import com.v2ray.ang.fmt.HttpFmt
 import com.v2ray.ang.fmt.Hysteria2Fmt
 import com.v2ray.ang.fmt.ShadowsocksFmt
 import com.v2ray.ang.fmt.SocksFmt
@@ -45,8 +46,12 @@ object AngConfigManager {
                 VmessFmt.parse(line)
             } else if (lower.startsWith(EConfigType.SHADOWSOCKS.protocolScheme)) {
                 ShadowsocksFmt.parse(line)
-            } else if (lower.startsWith(EConfigType.SOCKS.protocolScheme)) {
-                SocksFmt.parse(line)
+            } else if (lower.startsWith(EConfigType.SOCKS.protocolScheme) ||
+                lower.startsWith("socks5://")
+            ) {
+                SocksFmt.parse(line.replaceFirst("socks5://", "socks://", ignoreCase = true))
+            } else if (lower.startsWith(EConfigType.HTTP.protocolScheme)) {
+                HttpFmt.parse(line)
             } else if (lower.startsWith(EConfigType.TROJAN.protocolScheme)) {
                 TrojanFmt.parse(line)
             } else if (lower.startsWith(EConfigType.VLESS.protocolScheme)) {
@@ -111,7 +116,7 @@ object AngConfigManager {
                 EConfigType.CUSTOM -> ""
                 EConfigType.SHADOWSOCKS -> ShadowsocksFmt.toUri(config)
                 EConfigType.SOCKS -> SocksFmt.toUri(config)
-                EConfigType.HTTP -> ""
+                EConfigType.HTTP -> HttpFmt.toUri(config)
                 EConfigType.VLESS -> VlessFmt.toUri(config)
                 EConfigType.TROJAN -> TrojanFmt.toUri(config)
                 EConfigType.WIREGUARD -> WireguardFmt.toUri(config)
@@ -196,7 +201,7 @@ object AngConfigManager {
             val result = V2rayConfigManager.getV2rayConfig(context, guid)
             if (result.status) {
                 val config = MmkvManager.decodeServerConfig(guid)
-                if (config != null && com.v2ray.ang.util.PluginUtil.isPluginType(config.configType)) {
+                if (config != null && com.v2ray.ang.util.PluginUtil.isPluginProfile(config)) {
                     val socksPort = Utils.findFreePort(listOf(100 + SettingsManager.getSocksPort(), 0))
                     val nativeConfig =
                         com.v2ray.ang.util.PluginUtil.nativeConfig(config, socksPort)
