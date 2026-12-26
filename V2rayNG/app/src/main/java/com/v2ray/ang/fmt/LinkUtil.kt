@@ -38,7 +38,7 @@ object LinkUtil {
                 map[part.lowercase()] = ""
             } else {
                 map[part.substring(0, eq).lowercase()] =
-                    Utils.urlDecode(part.substring(eq + 1))
+                    Utils.percentDecode(part.substring(eq + 1))
             }
         }
         return map
@@ -55,7 +55,7 @@ object LinkUtil {
         var fragment = ""
         val hashIdx = rest.indexOf('#')
         if (hashIdx >= 0) {
-            fragment = Utils.urlDecode(rest.substring(hashIdx + 1))
+            fragment = Utils.percentDecode(rest.substring(hashIdx + 1))
             rest = rest.substring(0, hashIdx)
         }
         var query = emptyMap<String, String>()
@@ -109,10 +109,10 @@ object LinkUtil {
         if (userInfo.isNullOrEmpty()) return "" to ""
         val colon = userInfo.indexOf(':')
         return if (colon < 0) {
-            Utils.urlDecode(userInfo) to ""
+            Utils.percentDecode(userInfo) to ""
         } else {
-            Utils.urlDecode(userInfo.substring(0, colon)) to
-                Utils.urlDecode(userInfo.substring(colon + 1))
+            Utils.percentDecode(userInfo.substring(0, colon)) to
+                Utils.percentDecode(userInfo.substring(colon + 1))
         }
     }
 
