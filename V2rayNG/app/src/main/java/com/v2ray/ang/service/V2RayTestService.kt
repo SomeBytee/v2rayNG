@@ -57,7 +57,7 @@ class V2RayTestService : Service() {
         val retFailure = -1L
 
         val config = MmkvManager.decodeServerConfig(guid) ?: return retFailure
-        if (PluginUtil.isPluginType(config.configType)) {
+        if (PluginUtil.isPluginProfile(config)) {
             val delay = PluginUtil.realPingPlugin(this, config)
             return delay
         } else {
