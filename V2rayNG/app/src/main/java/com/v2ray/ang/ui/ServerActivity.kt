@@ -455,9 +455,8 @@ class ServerActivity : BaseActivity() {
             if (config.security == TLS) {
                 container_allow_insecure?.visibility = View.VISIBLE
                 val allowinsecure = Utils.arrayFind(allowinsecures, config.insecure.toString())
-                if (allowinsecure >= 0) {
-                    sp_allow_insecure?.setSelection(allowinsecure)
-                }
+                // Mod5: unset (null) shows enabled, the new default
+                sp_allow_insecure?.setSelection(if (allowinsecure >= 0) allowinsecure else 1)
                 container_public_key?.visibility = View.GONE
                 container_short_id?.visibility = View.GONE
                 container_spider_x?.visibility = View.GONE
@@ -503,7 +502,7 @@ class ServerActivity : BaseActivity() {
         et_request_host?.text = null
         et_path?.text = null
         sp_stream_security?.setSelection(0)
-        sp_allow_insecure?.setSelection(0)
+        sp_allow_insecure?.setSelection(1) // Mod5: allowInsecure enabled by default
         et_sni?.text = null
 
         //et_security.text = null
@@ -723,7 +722,7 @@ class ServerActivity : BaseActivity() {
 
         val allowInsecure =
             if (allowInsecureField == null || allowinsecures[allowInsecureField].isBlank()) {
-                MmkvManager.decodeSettingsBool(PREF_ALLOW_INSECURE)
+                MmkvManager.decodeSettingsBool(PREF_ALLOW_INSECURE, true)
             } else {
                 allowinsecures[allowInsecureField].toBoolean()
             }
