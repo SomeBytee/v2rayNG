@@ -140,3 +140,15 @@ so uninstall the previous CI build before installing a newer one.
   http:// and socks5:// import added, HTTP share/QR export added,
   oversized QR falls back to copying the link.
 
+- Mod4 (2026-12-26): in-app updater (About → Check for updates).
+  Queries only SomeBytee/v2rayNG GitHub Releases, parses 1.9.39-modN
+  tags, compares with the running Mod number, picks the device-ABI
+  (non-fdroid) APK asset, downloads with progress + size/SHA-256
+  verification, then launches the system installer. Signing cert of
+  the download is compared with the installed app first: while CI
+  builds are debug-signed with a fresh key per run, Android refuses
+  install-over, so on mismatch the updater saves a full backup zip
+  and the APK to Downloads (both survive uninstall) and guides
+  uninstall → install → restore. Once the owner adds APP_KEYSTORE_*
+  secrets (stable key), updates install over the top in one tap.
+  Source-code/feedback links repointed to SomeBytee/v2rayNG.
