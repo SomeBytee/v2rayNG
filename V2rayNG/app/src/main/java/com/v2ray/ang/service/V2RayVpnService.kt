@@ -144,7 +144,10 @@ class V2RayVpnService : VpnService(), ServiceControl {
 //        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_LOCAL_DNS_ENABLED) == true) {
 //            builder.addDnsServer(PRIVATE_VLAN4_ROUTER)
 //        } else {
-        Utils.getVpnDnsServers()
+        val profileDns = V2RayServiceManager.currentConfig?.dns
+            ?.split(",")?.map { it.trim().substringBefore(":") }
+            ?.filter { Utils.isPureIpAddress(it) }.orEmpty()
+        (profileDns.ifEmpty { Utils.getVpnDnsServers() })
             .forEach {
                 if (Utils.isPureIpAddress(it)) {
                     builder.addDnsServer(it)
@@ -263,7 +266,7 @@ class V2RayVpnService : VpnService(), ServiceControl {
         CoroutineScope(Dispatchers.IO).launch {
             var tries = 0
             while (true) try {
-                Thread.sleep(50L shl tries)
+                if (tries > 0) Thread.sleep(5L shl tries)
                 Log.d(packageName, "sendFd tries: $tries")
                 LocalSocket().use { localSocket ->
                     localSocket.connect(LocalSocketAddress(path, LocalSocketAddress.Namespace.FILESYSTEM))
@@ -273,7 +276,7 @@ class V2RayVpnService : VpnService(), ServiceControl {
                 break
             } catch (e: Exception) {
                 Log.d(packageName, e.toString())
-                if (tries > 5) break
+                if (tries > 8) break
                 tries += 1
             }
         }
