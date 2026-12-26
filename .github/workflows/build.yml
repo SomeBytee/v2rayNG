@@ -8,7 +8,10 @@ on:
         type: string
   push:
     branches:
-      - master
+      # Mod branch only. Note: pushes to master in the fork still use
+      # master's own copy of this workflow, so this does not stop master CI;
+      # disable the workflow in Actions settings if that ever matters.
+      - 1.9.39-mod
 
 jobs:
   build:
@@ -114,6 +117,24 @@ jobs:
       run: |
         cp -r ${{ github.workspace }}/hysteria/libs ${{ github.workspace }}/V2rayNG/app
 
+    # Mod plugin hook: native sidecars for added protocols (SSH, DNSTT,
+    # Slipstream, Hysteria1, AmneziaWG) are built by a repo script so the
+    # plugin build can change without editing this workflow file. The script
+    # must copy its lib*.so outputs into V2rayNG/app/libs/<abi>/.
+    - name: Setup Golang for mod plugins
+      if: hashFiles('.github/scripts/build-plugins.sh') != ''
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: 'AndroidLibXrayLite/go.mod'
+
+    - name: Build mod plugins
+      if: hashFiles('.github/scripts/build-plugins.sh') != ''
+      run: |
+        bash .github/scripts/build-plugins.sh
+      env:
+        ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+        NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+
     - name: Setup Java
       uses: actions/setup-java@v4
       with:
@@ -123,7 +144,13 @@ jobs:
     - name: Setup Android environment
       uses: android-actions/setup-android@v3
 
+    # Signing: upstream builds use keystore secrets that this fork does not
+    # have. If the fork owner adds their own APP_KEYSTORE_* secrets, the
+    # signed release path below is used; otherwise the build falls back to
+    # a debug-signed APK (installable, but each CI run uses a fresh debug
+    # key, so uninstall before installing a newer CI build).
     - name: Decode Keystore
+      if: ${{ secrets.APP_KEYSTORE_BASE64 != '' }}
       uses: timheuer/base64-to-file@v1
       id: android_keystore
       with:
@@ -135,7 +162,12 @@ jobs:
         cd ${{ github.workspace }}/V2rayNG
         chmod 755 gradlew
         ./gradlew licenseFdroidReleaseReport
-        ./gradlew assembleRelease -Pandroid.injected.signing.store.file=${{ steps.android_keystore.outputs.filePath }} -Pandroid.injected.signing.store.password=${{ secrets.APP_KEYSTORE_PASSWORD }} -Pandroid.injected.signing.key.alias=${{ secrets.APP_KEYSTORE_ALIAS }} -Pandroid.injected.signing.key.password=${{ secrets.APP_KEY_PASSWORD }}
+        if [ -n "${{ secrets.APP_KEYSTORE_BASE64 }}" ]; then
+          ./gradlew assembleRelease -Pandroid.injected.signing.store.file=${{ steps.android_keystore.outputs.filePath }} -Pandroid.injected.signing.store.password=${{ secrets.APP_KEYSTORE_PASSWORD }} -Pandroid.injected.signing.key.alias=${{ secrets.APP_KEYSTORE_ALIAS }} -Pandroid.injected.signing.key.password=${{ secrets.APP_KEY_PASSWORD }}
+        else
+          echo "::warning::No APP_KEYSTORE_BASE64 secret in this fork; building debug-signed APK instead of signed release."
+          ./gradlew assembleDebug
+        fi
       env:
         ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
 
@@ -144,25 +176,31 @@ jobs:
       if: ${{  success() }}
       with:
         name: arm64-v8a
-        path: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*arm64-v8a*.apk
+        path: |
+          ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*arm64-v8a*.apk
+          ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/debug/*arm64-v8a*.apk
 
     - name: Upload armeabi-v7a APK
       uses: actions/upload-artifact@v4
       if: ${{  success() }}
       with:
         name: armeabi-v7a
-        path: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*armeabi-v7a*.apk
+        path: |
+          ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*armeabi-v7a*.apk
+          ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/debug/*armeabi-v7a*.apk
 
     - name: Upload x86 APK
       uses: actions/upload-artifact@v4
       if: ${{  success() }}
       with:
         name: x86-apk
-        path: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*x86*.apk
+        path: |
+          ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/release/*x86*.apk
+          ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*/debug/*x86*.apk
 
     - name: Upload to release
       uses: svenstaro/upload-release-action@v2
-      if: github.event.inputs.release_tag != ''
+      if: github.event.inputs.release_tag != '' && secrets.APP_KEYSTORE_BASE64 != ''
       with:
         file: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*playstore*/release/*.apk
         tag: ${{ github.event.inputs.release_tag }}
