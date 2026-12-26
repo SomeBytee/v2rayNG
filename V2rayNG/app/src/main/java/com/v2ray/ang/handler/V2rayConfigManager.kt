@@ -96,7 +96,7 @@ object V2rayConfigManager {
 
         inbounds(v2rayConfig)
 
-        val isPlugin = PluginUtil.isPluginType(config.configType)
+        val isPlugin = PluginUtil.isPluginProfile(config)
         val retOut = outbounds(v2rayConfig, config, isPlugin) ?: return result
         val retMore = moreOutbounds(v2rayConfig, config.subscriptionId, isPlugin)
 
