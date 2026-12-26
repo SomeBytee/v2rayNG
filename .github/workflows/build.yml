@@ -16,6 +16,11 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # The secrets context is not available in step `if:` conditions, so
+      # expose keystore presence as a plain env flag ('true'/'false') here
+      # and test that in `if:` instead.
+      HAS_APP_KEYSTORE: ${{ secrets.APP_KEYSTORE_BASE64 != '' }}
 
     steps:
     - name: Checkout code
@@ -122,15 +127,17 @@ jobs:
     # plugin build can change without editing this workflow file. The script
     # must copy its lib*.so outputs into V2rayNG/app/libs/<abi>/.
     - name: Setup Golang for mod plugins
-      if: hashFiles('.github/scripts/build-plugins.sh') != ''
       uses: actions/setup-go@v5
       with:
         go-version-file: 'AndroidLibXrayLite/go.mod'
 
     - name: Build mod plugins
-      if: hashFiles('.github/scripts/build-plugins.sh') != ''
       run: |
-        bash .github/scripts/build-plugins.sh
+        if [ -f .github/scripts/build-plugins.sh ]; then
+          bash .github/scripts/build-plugins.sh
+        else
+          echo "No .github/scripts/build-plugins.sh yet; skipping mod plugins."
+        fi
       env:
         ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
@@ -150,7 +157,7 @@ jobs:
     # a debug-signed APK (installable, but each CI run uses a fresh debug
     # key, so uninstall before installing a newer CI build).
     - name: Decode Keystore
-      if: ${{ secrets.APP_KEYSTORE_BASE64 != '' }}
+      if: env.HAS_APP_KEYSTORE == 'true'
       uses: timheuer/base64-to-file@v1
       id: android_keystore
       with:
@@ -200,7 +207,7 @@ jobs:
 
     - name: Upload to release
       uses: svenstaro/upload-release-action@v2
-      if: github.event.inputs.release_tag != '' && secrets.APP_KEYSTORE_BASE64 != ''
+      if: github.event.inputs.release_tag != '' && env.HAS_APP_KEYSTORE == 'true'
       with:
         file: ${{ github.workspace }}/V2rayNG/app/build/outputs/apk/*playstore*/release/*.apk
         tag: ${{ github.event.inputs.release_tag }}
