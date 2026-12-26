@@ -51,6 +51,41 @@ data class ProfileItem(
     var reserved: String? = null,
     var mtu: Int? = null,
 
+    // SSH (also reused for the inner SSH backend of DNSTT/Slipstream)
+    var sshPrivateKey: String? = null,
+    var sshPassphrase: String? = null,
+    var hostKeyFingerprint: String? = null,
+
+    // AmneziaWG
+    var dns: String? = null,
+    var allowedIps: String? = null,
+    var persistentKeepalive: Int? = null,
+    var awgJc: Int? = null,
+    var awgJmin: Int? = null,
+    var awgJmax: Int? = null,
+    var awgS1: Int? = null,
+    var awgS2: Int? = null,
+    var awgS3: Int? = null,
+    var awgS4: Int? = null,
+    var awgH1: String? = null,
+    var awgH2: String? = null,
+    var awgH3: String? = null,
+    var awgH4: String? = null,
+    var awgI1: String? = null,
+    var awgI2: String? = null,
+    var awgI3: String? = null,
+    var awgI4: String? = null,
+    var awgI5: String? = null,
+
+    // DNSTT / Slipstream (inner backend login reuses username/password/
+    // method/sshPrivateKey; publicKey holds the DNSTT pubkey hex)
+    var resolverMode: String? = null,
+    var resolver: String? = null,
+    var congestionControl: String? = null,
+    var keepAliveInterval: Int? = null,
+    var cert: String? = null,
+    var innerType: String? = null,
+
     var obfsPassword: String? = null,
     var portHopping: String? = null,
     var portHoppingInterval: String? = null,
@@ -111,6 +146,36 @@ data class ProfileItem(
                 && this.reserved == obj.reserved
                 && this.mtu == obj.mtu
 
+                && this.preSharedKey == obj.preSharedKey
+                && this.sshPrivateKey == obj.sshPrivateKey
+                && this.sshPassphrase == obj.sshPassphrase
+                && this.hostKeyFingerprint == obj.hostKeyFingerprint
+                && this.dns == obj.dns
+                && this.allowedIps == obj.allowedIps
+                && this.persistentKeepalive == obj.persistentKeepalive
+                && this.awgJc == obj.awgJc
+                && this.awgJmin == obj.awgJmin
+                && this.awgJmax == obj.awgJmax
+                && this.awgS1 == obj.awgS1
+                && this.awgS2 == obj.awgS2
+                && this.awgS3 == obj.awgS3
+                && this.awgS4 == obj.awgS4
+                && this.awgH1 == obj.awgH1
+                && this.awgH2 == obj.awgH2
+                && this.awgH3 == obj.awgH3
+                && this.awgH4 == obj.awgH4
+                && this.awgI1 == obj.awgI1
+                && this.awgI2 == obj.awgI2
+                && this.awgI3 == obj.awgI3
+                && this.awgI4 == obj.awgI4
+                && this.awgI5 == obj.awgI5
+                && this.resolverMode == obj.resolverMode
+                && this.resolver == obj.resolver
+                && this.congestionControl == obj.congestionControl
+                && this.keepAliveInterval == obj.keepAliveInterval
+                && this.cert == obj.cert
+                && this.innerType == obj.innerType
+                && this.configType == obj.configType
                 && this.obfsPassword == obj.obfsPassword
                 && this.portHopping == obj.portHopping
                 && this.portHoppingInterval == obj.portHoppingInterval
