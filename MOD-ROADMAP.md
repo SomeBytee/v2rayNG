@@ -58,3 +58,10 @@ GitHub Actions (`.github/workflows/build.yml`) builds the APK on pushes to
 `1.9.39-mod`. Until the fork owner adds their own `APP_KEYSTORE_*` secrets,
 CI produces a **debug-signed** APK: installable, but each run uses a fresh
 debug key, so uninstall the previous CI build before installing a newer one.
+
+## Status
+
+- Phase 1 (2026-12-26): package/label rename done (`com.v2ray.ang.mod`,
+  **v2rayNG Mod**, version `1.9.39-mod1`), CI workflow committed and GitHub
+  Actions enabled in the fork. First CI build of the renamed app follows from
+  this commit; SSH is the next phase once that build is verified on-device.
