@@ -96,7 +96,11 @@ data class V2rayConfig(
                     EConfigType.SOCKS,
                     EConfigType.HTTP,
                     EConfigType.TROJAN,
-                    EConfigType.HYSTERIA2 ->
+                    EConfigType.HYSTERIA2,
+                    EConfigType.SSH,
+                    EConfigType.AMNEZIAWG,
+                    EConfigType.DNSTT,
+                    EConfigType.SLIPSTREAM ->
                         return OutboundBean(
                             protocol = configType.name.lowercase(),
                             settings = OutSettingsBean(
