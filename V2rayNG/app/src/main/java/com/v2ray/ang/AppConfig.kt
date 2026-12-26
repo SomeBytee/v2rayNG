@@ -153,6 +153,10 @@ object AppConfig {
     const val TUIC = "tuic://"
     const val HYSTERIA2 = "hysteria2://"
     const val HY2 = "hy2://"
+    const val SSH = "ssh://"
+    const val AMNEZIAWG = "awg://"
+    const val DNSTT = "dnst://"
+    const val SLIPSTREAM = "dnst://"
 
     /** Give a good name to this, IDK*/
     const val VPN = "VPN"
