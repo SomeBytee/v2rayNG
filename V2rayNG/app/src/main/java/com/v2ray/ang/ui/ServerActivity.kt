@@ -129,6 +129,36 @@ class ServerActivity : BaseActivity() {
     private val et_bandwidth_down: EditText? by lazy { findViewById(R.id.et_bandwidth_down) }
     private val et_bandwidth_up: EditText? by lazy { findViewById(R.id.et_bandwidth_up) }
     private val et_extra: EditText? by lazy { findViewById(R.id.et_extra) }
+    private val et_ssh_private_key: EditText? by lazy { findViewById(R.id.et_ssh_private_key) }
+    private val et_ssh_passphrase: EditText? by lazy { findViewById(R.id.et_ssh_passphrase) }
+    private val et_ssh_host_key: EditText? by lazy { findViewById(R.id.et_ssh_host_key) }
+    private val et_dns: EditText? by lazy { findViewById(R.id.et_dns) }
+    private val et_allowed_ips: EditText? by lazy { findViewById(R.id.et_allowed_ips) }
+    private val et_keepalive: EditText? by lazy { findViewById(R.id.et_keepalive) }
+    private val et_awg_jc: EditText? by lazy { findViewById(R.id.et_awg_jc) }
+    private val et_awg_jmin: EditText? by lazy { findViewById(R.id.et_awg_jmin) }
+    private val et_awg_jmax: EditText? by lazy { findViewById(R.id.et_awg_jmax) }
+    private val et_awg_s1: EditText? by lazy { findViewById(R.id.et_awg_s1) }
+    private val et_awg_s2: EditText? by lazy { findViewById(R.id.et_awg_s2) }
+    private val et_awg_s3: EditText? by lazy { findViewById(R.id.et_awg_s3) }
+    private val et_awg_s4: EditText? by lazy { findViewById(R.id.et_awg_s4) }
+    private val et_awg_h1: EditText? by lazy { findViewById(R.id.et_awg_h1) }
+    private val et_awg_h2: EditText? by lazy { findViewById(R.id.et_awg_h2) }
+    private val et_awg_h3: EditText? by lazy { findViewById(R.id.et_awg_h3) }
+    private val et_awg_h4: EditText? by lazy { findViewById(R.id.et_awg_h4) }
+    private val et_awg_i1: EditText? by lazy { findViewById(R.id.et_awg_i1) }
+    private val et_awg_i2: EditText? by lazy { findViewById(R.id.et_awg_i2) }
+    private val et_awg_i3: EditText? by lazy { findViewById(R.id.et_awg_i3) }
+    private val et_awg_i4: EditText? by lazy { findViewById(R.id.et_awg_i4) }
+    private val et_awg_i5: EditText? by lazy { findViewById(R.id.et_awg_i5) }
+    private val sp_resolver_mode: Spinner? by lazy { findViewById(R.id.sp_resolver_mode) }
+    private val et_resolver: EditText? by lazy { findViewById(R.id.et_resolver) }
+    private val sp_inner_type: Spinner? by lazy { findViewById(R.id.sp_inner_type) }
+    private val et_inner_user: EditText? by lazy { findViewById(R.id.et_inner_user) }
+    private val et_inner_password: EditText? by lazy { findViewById(R.id.et_inner_password) }
+    private val et_inner_method: EditText? by lazy { findViewById(R.id.et_inner_method) }
+    private val sp_congestion: Spinner? by lazy { findViewById(R.id.sp_congestion) }
+    private val et_cert: EditText? by lazy { findViewById(R.id.et_cert) }
     private val layout_extra: LinearLayout? by lazy { findViewById(R.id.layout_extra) }
 
 
@@ -147,6 +177,10 @@ class ServerActivity : BaseActivity() {
             EConfigType.TROJAN -> setContentView(R.layout.activity_server_trojan)
             EConfigType.WIREGUARD -> setContentView(R.layout.activity_server_wireguard)
             EConfigType.HYSTERIA2 -> setContentView(R.layout.activity_server_hysteria2)
+            EConfigType.SSH -> setContentView(R.layout.activity_server_ssh)
+            EConfigType.AMNEZIAWG -> setContentView(R.layout.activity_server_amneziawg)
+            EConfigType.DNSTT -> setContentView(R.layout.activity_server_dnstt)
+            EConfigType.SLIPSTREAM -> setContentView(R.layout.activity_server_slipstream)
         }
         sp_network?.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(
@@ -331,6 +365,62 @@ class ServerActivity : BaseActivity() {
                 config.localAddress ?: "$WIREGUARD_LOCAL_ADDRESS_V4,$WIREGUARD_LOCAL_ADDRESS_V6"
             )
             et_local_mtu?.text = Utils.getEditable(config.mtu?.toString() ?: WIREGUARD_LOCAL_MTU)
+        } else if (config.configType == EConfigType.SSH) {
+            et_security?.text = Utils.getEditable(config.username.orEmpty())
+            et_ssh_private_key?.text = Utils.getEditable(config.sshPrivateKey.orEmpty())
+            et_ssh_passphrase?.text = Utils.getEditable(config.sshPassphrase.orEmpty())
+            et_ssh_host_key?.text = Utils.getEditable(config.hostKeyFingerprint.orEmpty())
+        } else if (config.configType == EConfigType.AMNEZIAWG) {
+            et_id.text = Utils.getEditable(config.secretKey.orEmpty())
+            et_public_key?.text = Utils.getEditable(config.publicKey.orEmpty())
+            et_preshared_key?.text = Utils.getEditable(config.preSharedKey.orEmpty())
+            et_local_address?.text = Utils.getEditable(config.localAddress.orEmpty())
+            et_dns?.text = Utils.getEditable(config.dns.orEmpty())
+            et_local_mtu?.text = Utils.getEditable(config.mtu?.toString() ?: "1280")
+            et_allowed_ips?.text = Utils.getEditable(config.allowedIps ?: "0.0.0.0/0, ::/0")
+            et_keepalive?.text = Utils.getEditable(config.persistentKeepalive?.toString().orEmpty())
+            et_awg_jc?.text = Utils.getEditable(config.awgJc?.toString().orEmpty())
+            et_awg_jmin?.text = Utils.getEditable(config.awgJmin?.toString().orEmpty())
+            et_awg_jmax?.text = Utils.getEditable(config.awgJmax?.toString().orEmpty())
+            et_awg_s1?.text = Utils.getEditable(config.awgS1?.toString().orEmpty())
+            et_awg_s2?.text = Utils.getEditable(config.awgS2?.toString().orEmpty())
+            et_awg_s3?.text = Utils.getEditable(config.awgS3?.toString().orEmpty())
+            et_awg_s4?.text = Utils.getEditable(config.awgS4?.toString().orEmpty())
+            et_awg_h1?.text = Utils.getEditable(config.awgH1.orEmpty())
+            et_awg_h2?.text = Utils.getEditable(config.awgH2.orEmpty())
+            et_awg_h3?.text = Utils.getEditable(config.awgH3.orEmpty())
+            et_awg_h4?.text = Utils.getEditable(config.awgH4.orEmpty())
+            et_awg_i1?.text = Utils.getEditable(config.awgI1.orEmpty())
+            et_awg_i2?.text = Utils.getEditable(config.awgI2.orEmpty())
+            et_awg_i3?.text = Utils.getEditable(config.awgI3.orEmpty())
+            et_awg_i4?.text = Utils.getEditable(config.awgI4.orEmpty())
+            et_awg_i5?.text = Utils.getEditable(config.awgI5.orEmpty())
+        } else if (config.configType == EConfigType.DNSTT ||
+            config.configType == EConfigType.SLIPSTREAM
+        ) {
+            if (config.configType == EConfigType.DNSTT) {
+                et_id.text = Utils.getEditable(config.publicKey.orEmpty())
+                val modes = resources.getStringArray(R.array.resolver_modes)
+                val modeIndex = Utils.arrayFind(modes, config.resolverMode ?: "udp")
+                if (modeIndex >= 0) sp_resolver_mode?.setSelection(modeIndex)
+            } else {
+                val ccs = resources.getStringArray(R.array.congestion_controls)
+                val ccIndex = Utils.arrayFind(ccs, config.congestionControl ?: "bbr")
+                if (ccIndex >= 0) sp_congestion?.setSelection(ccIndex)
+                et_keepalive?.text =
+                    Utils.getEditable(config.keepAliveInterval?.toString().orEmpty())
+                et_cert?.text = Utils.getEditable(config.cert.orEmpty())
+            }
+            et_resolver?.text = Utils.getEditable(config.resolver ?: "1.1.1.1:53")
+            val innerTypes = resources.getStringArray(R.array.inner_types)
+            val innerIndex = Utils.arrayFind(innerTypes, config.innerType ?: "socks")
+            if (innerIndex >= 0) sp_inner_type?.setSelection(innerIndex)
+            et_inner_user?.text = Utils.getEditable(config.username.orEmpty())
+            et_inner_password?.text = Utils.getEditable(config.password.orEmpty())
+            et_inner_method?.text = Utils.getEditable(config.method.orEmpty())
+            et_ssh_private_key?.text = Utils.getEditable(config.sshPrivateKey.orEmpty())
+            et_ssh_passphrase?.text = Utils.getEditable(config.sshPassphrase.orEmpty())
+            et_ssh_host_key?.text = Utils.getEditable(config.hostKeyFingerprint.orEmpty())
         } else if (config.configType == EConfigType.HYSTERIA2) {
             et_obfs_password?.text = Utils.getEditable(config.obfsPassword)
             et_port_hop?.text = Utils.getEditable(config.portHopping)
@@ -423,6 +513,20 @@ class ServerActivity : BaseActivity() {
         et_local_address?.text =
             Utils.getEditable("${WIREGUARD_LOCAL_ADDRESS_V4},${WIREGUARD_LOCAL_ADDRESS_V6}")
         et_local_mtu?.text = Utils.getEditable(WIREGUARD_LOCAL_MTU)
+        when (createConfigType) {
+            EConfigType.SSH -> et_port.text = Utils.getEditable("22")
+            EConfigType.AMNEZIAWG -> {
+                et_local_mtu?.text = Utils.getEditable("1280")
+                et_allowed_ips?.text = Utils.getEditable("0.0.0.0/0, ::/0")
+                et_dns?.text = Utils.getEditable("1.1.1.1")
+            }
+            EConfigType.DNSTT, EConfigType.SLIPSTREAM -> {
+                et_port.text = Utils.getEditable("53")
+                et_resolver?.text = Utils.getEditable("1.1.1.1:53")
+                et_inner_method?.text = Utils.getEditable("aes-256-gcm")
+            }
+            else -> {}
+        }
         return true
     }
 
@@ -446,8 +550,17 @@ class ServerActivity : BaseActivity() {
         }
         val config =
             MmkvManager.decodeServerConfig(editGuid) ?: ProfileItem.create(createConfigType)
+        if (config.configType == EConfigType.SSH &&
+            TextUtils.isEmpty(et_id.text.toString()) &&
+            TextUtils.isEmpty(et_ssh_private_key?.text?.toString())
+        ) {
+            toast(R.string.server_lab_password)
+            return false
+        }
         if (config.configType != EConfigType.SOCKS
             && config.configType != EConfigType.HTTP
+            && config.configType != EConfigType.SSH
+            && config.configType != EConfigType.SLIPSTREAM
             && TextUtils.isEmpty(et_id.text.toString())
         ) {
             if (config.configType == EConfigType.TROJAN
@@ -512,6 +625,61 @@ class ServerActivity : BaseActivity() {
             config.reserved = et_reserved1?.text.toString().trim()
             config.localAddress = et_local_address?.text.toString().trim()
             config.mtu = Utils.parseInt(et_local_mtu?.text.toString())
+        } else if (config.configType == EConfigType.SSH) {
+            config.username = et_security?.text.toString().trim()
+            config.sshPrivateKey = et_ssh_private_key?.text?.toString()?.trim()
+            config.sshPassphrase = et_ssh_passphrase?.text?.toString()?.trim()
+            config.hostKeyFingerprint = et_ssh_host_key?.text?.toString()?.trim()
+        } else if (config.configType == EConfigType.AMNEZIAWG) {
+            config.password = null
+            config.secretKey = et_id.text.toString().trim()
+            config.publicKey = et_public_key?.text.toString().trim()
+            config.preSharedKey = et_preshared_key?.text.toString().trim()
+            config.localAddress = et_local_address?.text.toString().trim()
+            config.dns = et_dns?.text?.toString()?.trim()
+            config.mtu = Utils.parseInt(et_local_mtu?.text.toString())
+            config.allowedIps = et_allowed_ips?.text?.toString()?.trim()
+            config.persistentKeepalive = et_keepalive?.text?.toString()?.trim()?.toIntOrNull()
+            config.awgJc = et_awg_jc?.text?.toString()?.trim()?.toIntOrNull()
+            config.awgJmin = et_awg_jmin?.text?.toString()?.trim()?.toIntOrNull()
+            config.awgJmax = et_awg_jmax?.text?.toString()?.trim()?.toIntOrNull()
+            config.awgS1 = et_awg_s1?.text?.toString()?.trim()?.toIntOrNull()
+            config.awgS2 = et_awg_s2?.text?.toString()?.trim()?.toIntOrNull()
+            config.awgS3 = et_awg_s3?.text?.toString()?.trim()?.toIntOrNull()
+            config.awgS4 = et_awg_s4?.text?.toString()?.trim()?.toIntOrNull()
+            config.awgH1 = et_awg_h1?.text?.toString()?.trim()?.ifEmpty { null }
+            config.awgH2 = et_awg_h2?.text?.toString()?.trim()?.ifEmpty { null }
+            config.awgH3 = et_awg_h3?.text?.toString()?.trim()?.ifEmpty { null }
+            config.awgH4 = et_awg_h4?.text?.toString()?.trim()?.ifEmpty { null }
+            config.awgI1 = et_awg_i1?.text?.toString()?.trim()?.ifEmpty { null }
+            config.awgI2 = et_awg_i2?.text?.toString()?.trim()?.ifEmpty { null }
+            config.awgI3 = et_awg_i3?.text?.toString()?.trim()?.ifEmpty { null }
+            config.awgI4 = et_awg_i4?.text?.toString()?.trim()?.ifEmpty { null }
+            config.awgI5 = et_awg_i5?.text?.toString()?.trim()?.ifEmpty { null }
+        } else if (config.configType == EConfigType.DNSTT ||
+            config.configType == EConfigType.SLIPSTREAM
+        ) {
+            if (config.configType == EConfigType.DNSTT) {
+                config.publicKey = et_id.text.toString().trim()
+                val modes = resources.getStringArray(R.array.resolver_modes)
+                config.resolverMode = modes[sp_resolver_mode?.selectedItemPosition ?: 0]
+            } else {
+                config.password = null
+                val ccs = resources.getStringArray(R.array.congestion_controls)
+                config.congestionControl = ccs[sp_congestion?.selectedItemPosition ?: 0]
+                config.keepAliveInterval =
+                    et_keepalive?.text?.toString()?.trim()?.toIntOrNull()
+                config.cert = et_cert?.text?.toString()?.trim()?.ifEmpty { null }
+            }
+            config.resolver = et_resolver?.text?.toString()?.trim()
+            val innerTypes = resources.getStringArray(R.array.inner_types)
+            config.innerType = innerTypes[sp_inner_type?.selectedItemPosition ?: 0]
+            config.username = et_inner_user?.text?.toString()?.trim()
+            config.password = et_inner_password?.text?.toString()?.trim()
+            config.method = et_inner_method?.text?.toString()?.trim()
+            config.sshPrivateKey = et_ssh_private_key?.text?.toString()?.trim()
+            config.sshPassphrase = et_ssh_passphrase?.text?.toString()?.trim()
+            config.hostKeyFingerprint = et_ssh_host_key?.text?.toString()?.trim()
         } else if (config.configType == EConfigType.HYSTERIA2) {
             config.obfsPassword = et_obfs_password?.text?.toString()
             config.portHopping = et_port_hop?.text?.toString()
