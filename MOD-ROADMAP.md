@@ -125,3 +125,17 @@ so uninstall the previous CI build before installing a newer one.
   `.github/scripts/build-plugins.sh`), version `1.9.39-mod2`.
   Subscription `vpn://` Amnezia entries now import instead of being
   dropped as an unknown scheme.
+- Mod3 (2026-12-26): WireGuard now runs through the same netstack
+  sidecar as AmneziaWG (like Nekoray's wgcore), incl. WARP reserved
+  bytes; keepalive defaults to 25, MTU clamped to 1280, endpoint
+  resolved outside the tunnel, handshake warmup + status logging,
+  simple UDP bind (no sendmmsg). Fixed plugin real-ping speaking
+  HTTP to SOCKS5-only sidecars (always failed) — now manual SOCKS5
+  domain CONNECT + TLS with error classification and WG/AWG retry.
+  Fixed `+` in base64 keys being form-decoded to a space at import
+  (corrupted WG keys); keys validated as 32 bytes. Sidecar stderr
+  drained to app log. Speed: no fixed ping sleeps, sidecar spawned
+  before connected broadcast, TUN fd immediate, restart/import
+  delays cut. QR/clipboard/subscription all share one parser;
+  http:// and socks5:// import added, HTTP share/QR export added,
+  oversized QR falls back to copying the link.
