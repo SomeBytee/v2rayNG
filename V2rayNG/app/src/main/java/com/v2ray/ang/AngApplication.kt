@@ -8,6 +8,8 @@ import androidx.work.Configuration
 import androidx.work.WorkManager
 import com.tencent.mmkv.MMKV
 import com.v2ray.ang.AppConfig.ANG_PACKAGE
+import androidx.preference.PreferenceManager
+import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.handler.SettingsManager
 import com.v2ray.ang.util.Utils
 
@@ -37,6 +39,16 @@ class AngApplication : MultiDexApplication() {
 //            defaultSharedPreferences.edit().putInt(PREF_LAST_VERSION, BuildConfig.VERSION_CODE).apply()
 
         MMKV.initialize(this)
+
+        // Mod5: allowInsecure enabled by default. One-time migration for
+        // existing installs: switch it on once (settings UI + MMKV mirror);
+        // turning it off afterwards sticks.
+        if (!MmkvManager.decodeSettingsBool(AppConfig.PREF_ALLOW_INSECURE_MOD5_MIGRATED, false)) {
+            MmkvManager.encodeSettings(AppConfig.PREF_ALLOW_INSECURE, true)
+            PreferenceManager.getDefaultSharedPreferences(this)
+                .edit().putBoolean(AppConfig.PREF_ALLOW_INSECURE, true).apply()
+            MmkvManager.encodeSettings(AppConfig.PREF_ALLOW_INSECURE_MOD5_MIGRATED, true)
+        }
 
         Utils.setNightMode()
         // Initialize WorkManager with the custom configuration
