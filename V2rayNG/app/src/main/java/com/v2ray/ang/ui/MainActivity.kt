@@ -277,7 +277,7 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
             Utils.stopVService(this)
         }
         lifecycleScope.launch {
-            delay(500)
+            delay(120)
             startV2Ray()
         }
     }
@@ -566,7 +566,6 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 val (count, countSub) = AngConfigManager.importBatchConfig(server, mainViewModel.subscriptionId, true)
-                delay(500L)
                 withContext(Dispatchers.Main) {
                     when {
                         count > 0 -> {
@@ -669,7 +668,6 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
 
         lifecycleScope.launch(Dispatchers.IO) {
             val count = mainViewModel.updateConfigViaSubAll()
-            delay(500L)
             launch(Dispatchers.Main) {
                 if (count > 0) {
                     toast(getString(R.string.title_update_config_count, count))
