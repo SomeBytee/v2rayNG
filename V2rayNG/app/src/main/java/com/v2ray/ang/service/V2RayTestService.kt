@@ -57,8 +57,8 @@ class V2RayTestService : Service() {
         val retFailure = -1L
 
         val config = MmkvManager.decodeServerConfig(guid) ?: return retFailure
-        if (config.configType == EConfigType.HYSTERIA2) {
-            val delay = PluginUtil.realPingHy2(this, config)
+        if (PluginUtil.isPluginType(config.configType)) {
+            val delay = PluginUtil.realPingPlugin(this, config)
             return delay
         } else {
             val config = V2rayConfigManager.getV2rayConfig(this, guid)
