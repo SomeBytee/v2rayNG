@@ -171,10 +171,11 @@ object V2RayServiceManager {
         }
 
         if (v2rayPoint.isRunning) {
+            // Spawn sidecar first so its SOCKS port exists before apps
+            // start sending traffic into the TUN.
+            PluginUtil.runPlugin(service, config, result.domainPort)
             MessageUtil.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, "")
             showNotification()
-
-            PluginUtil.runPlugin(service, config, result.domainPort)
         } else {
             MessageUtil.sendMsg2UI(service, AppConfig.MSG_STATE_START_FAILURE, "")
             cancelNotification()
@@ -233,7 +234,10 @@ object V2RayServiceManager {
                 AppConfig.MSG_STATE_RESTART -> {
                     Log.d(ANG_PACKAGE, "Restart Service")
                     serviceControl.stopService()
-                    Thread.sleep(500L)
+                    var waited = 0
+                    while (v2rayPoint.isRunning && waited < 2000) {
+                        Thread.sleep(10L); waited += 10
+                    }
                     startV2Ray(serviceControl.getService())
                 }
 
