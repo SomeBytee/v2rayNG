@@ -23,16 +23,25 @@ object PluginUtil {
     fun isPluginType(configType: EConfigType): Boolean {
         return configType == EConfigType.HYSTERIA2 ||
             configType == EConfigType.SSH ||
+            configType == EConfigType.WIREGUARD ||
             configType == EConfigType.AMNEZIAWG ||
             configType == EConfigType.DNSTT ||
             configType == EConfigType.SLIPSTREAM
     }
 
+    /**
+     * Plain WireGuard runs through the same netstack sidecar as
+     * AmneziaWG (like Nekoray's wgcore), including WARP reserved
+     * bytes, which the sidecar bind injects.
+     */
+    fun isPluginProfile(config: ProfileItem): Boolean =
+        isPluginType(config.configType)
+
     private fun pluginName(configType: EConfigType): String? {
         return when (configType) {
             EConfigType.HYSTERIA2 -> "libhysteria2.so"
             EConfigType.SSH -> "libssh.so"
-            EConfigType.AMNEZIAWG -> "libawg.so"
+            EConfigType.WIREGUARD, EConfigType.AMNEZIAWG -> "libawg.so"
             EConfigType.DNSTT -> "libdnstt.so"
             EConfigType.SLIPSTREAM -> "libslipstream.so"
             else -> null
@@ -44,7 +53,7 @@ object PluginUtil {
         return when (config.configType) {
             EConfigType.HYSTERIA2 -> Hysteria2Fmt.toNativeConfig(config, socksPort)
             EConfigType.SSH -> SshFmt.toNativeConfig(config, socksPort)
-            EConfigType.AMNEZIAWG -> AmneziawgFmt.toNativeConfig(config, socksPort)
+            EConfigType.WIREGUARD, EConfigType.AMNEZIAWG -> AmneziawgFmt.toNativeConfig(config, socksPort)
             EConfigType.DNSTT -> DnstFmt.toNativeConfigDnstt(config, socksPort)
             EConfigType.SLIPSTREAM -> DnstFmt.toNativeConfigSlipstream(config, socksPort)
             else -> null
@@ -53,7 +62,7 @@ object PluginUtil {
 
     fun runPlugin(context: Context, config: ProfileItem?, domainPort: String?) {
         Log.d(TAG, "runPlugin")
-        if (config == null || !isPluginType(config.configType)) return
+        if (config == null || !isPluginProfile(config)) return
         val socksPort = domainPort?.split(":")?.last()?.toIntOrNull() ?: return
         val cmd = genCmd(context, config, socksPort) ?: return
         procService.runProcess(context, cmd)
@@ -68,25 +77,71 @@ object PluginUtil {
         }
     }
 
+    /**
+     * Real-delay test for sidecar profiles: wait for the SOCKS port
+     * (no fixed sleep), then manual SOCKS5 domain CONNECT + TLS.
+     * WG/AWG get up to 3 attempts while the sidecar stays alive so
+     * the handshake (5s retransmit cadence) can complete — a single
+     * short attempt false-negatives working tunnels.
+     * Last classification is logged: OK / PROCESS_EXITED /
+     * PORT_TIMEOUT / HANDSHAKE_TIMEOUT / DNS_FAIL / TCP_TIMEOUT /
+     * TLS_FAIL / HTTP_STATUS_*.
+     */
     fun realPingPlugin(context: Context, config: ProfileItem?): Long {
         Log.d(TAG, "realPingPlugin")
-        val retFailure = -1L
-        if (config == null || !isPluginType(config.configType)) return retFailure
+        if (config == null || !isPluginProfile(config)) return -1L
         val socksPort = Utils.findFreePort(listOf(0))
-        val cmd = genCmd(context, config, socksPort) ?: return retFailure
+        val cmd = genCmd(context, config, socksPort) ?: return -1L
         val proc = ProcessService()
         proc.runProcess(context, cmd)
-        // DNS tunnels and AWG handshakes need longer than Hysteria2.
-        Thread.sleep(
-            when (config.configType) {
-                EConfigType.DNSTT, EConfigType.SLIPSTREAM -> 4000L
-                EConfigType.AMNEZIAWG, EConfigType.SSH -> 2000L
-                else -> 1000L
+        try {
+            val portDeadline = SystemClock.elapsedRealtime() +
+                if (config.configType == EConfigType.SLIPSTREAM) 5000 else 3000
+            while (SystemClock.elapsedRealtime() < portDeadline) {
+                if (!proc.isAlive() && proc.exitCode != null) {
+                    Log.d(TAG, "realPing ${config.configType} PROCESS_EXITED code=${proc.exitCode}")
+                    Log.d(TAG, proc.recentLog())
+                    return -1L
+                }
+                try {
+                    java.net.Socket().use {
+                        it.connect(java.net.InetSocketAddress("127.0.0.1", socksPort), 200)
+                    }
+                    break
+                } catch (e: Exception) {
+                    Thread.sleep(10L)
+                }
             }
-        )
-        val delay = SpeedtestUtil.testConnection(context, socksPort)
-        proc.stopProcess()
-        return delay.first
+            val isWg = config.configType == EConfigType.WIREGUARD ||
+                config.configType == EConfigType.AMNEZIAWG
+            val attempts = if (isWg) 3 else 1
+            val timeoutMs = when (config.configType) {
+                EConfigType.DNSTT, EConfigType.SLIPSTREAM -> 10000
+                else -> 6000
+            }
+            var lastClass = "PORT_TIMEOUT"
+            for (attempt in 1..attempts) {
+                if (!proc.isAlive() && proc.exitCode != null) {
+                    Log.d(TAG, "realPing ${config.configType} PROCESS_EXITED code=${proc.exitCode}")
+                    Log.d(TAG, proc.recentLog())
+                    return -1L
+                }
+                val (delay, cls) = SpeedtestUtil.testSocksConnection(socksPort, timeoutMs)
+                lastClass = cls
+                Log.d(TAG, "realPing ${config.configType} attempt=$attempt delay=$delay class=$cls")
+                if (delay >= 0) return delay
+                if (attempt < attempts) Thread.sleep(700L)
+            }
+            if (isWg && (lastClass == "TCP_TIMEOUT" || lastClass == "TCP_FAIL")) {
+                // No traffic through tunnel after warmup attempts:
+                // most likely handshake never completed.
+                Log.d(TAG, "realPing ${config.configType} HANDSHAKE_TIMEOUT (last=$lastClass)")
+                Log.d(TAG, proc.recentLog())
+            }
+            return -1L
+        } finally {
+            proc.stopProcess()
+        }
     }
 
     // Kept for compatibility with older call sites.
