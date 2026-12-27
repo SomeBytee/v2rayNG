@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.ProgressBar
 import com.v2ray.ang.databinding.ActivityAboutBinding
+import com.v2ray.ang.util.ModBackup
 import com.v2ray.ang.util.ModUpdater
 import com.v2ray.ang.util.SpeedtestUtil
 import com.v2ray.ang.util.Utils
@@ -86,24 +87,7 @@ class AboutActivity : BaseActivity() {
             }
         }
 
-        binding.layoutRestore.setOnClickListener {
-            val permission =
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    Manifest.permission.READ_MEDIA_IMAGES
-                } else {
-                    Manifest.permission.READ_EXTERNAL_STORAGE
-                }
-
-            if (ContextCompat.checkSelfPermission(this, permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                try {
-                    showFileChooser()
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            } else {
-                requestPermissionLauncher.launch(permission)
-            }
-        }
+        binding.layoutRestore.setOnClickListener { restoreFlow() }
 
         binding.layoutSoureCcode.setOnClickListener {
             Utils.openUri(this, AppConfig.v2rayNGUrl)
@@ -137,47 +121,79 @@ class AboutActivity : BaseActivity() {
     }
 
     fun backupConfiguration(outputZipFilePos: String): Pair<Boolean, String> {
-        val dateFormated = SimpleDateFormat(
-            "yyyy-MM-dd-HH-mm-ss",
-            Locale.getDefault()
-        ).format(System.currentTimeMillis())
-        val folderName = "${getString(R.string.app_name)}_${dateFormated}"
-        val backupDir = this.cacheDir.absolutePath + "/$folderName"
-        val outputZipFilePath = "$outputZipFilePos/$folderName.zip"
-
-        val count = MMKV.backupAllToDirectory(backupDir)
-        if (count <= 0) {
-            return Pair(false, "")
-        }
-
-        if (ZipUtil.zipFromFolder(backupDir, outputZipFilePath)) {
-            return Pair(true, outputZipFilePath)
-        } else {
-            return Pair(false, "")
+        val backup = ModBackup.createBackup(this, ModUpdater.currentMod())
+            ?: return Pair(false, "")
+        val dest = File(outputZipFilePos, backup.name)
+        return try {
+            if (dest.absolutePath != backup.absolutePath) {
+                backup.copyTo(dest, overwrite = true)
+            }
+            Pair(true, dest.absolutePath)
+        } catch (e: Exception) {
+            Pair(false, "")
         }
     }
 
-    fun restoreConfiguration(zipFile: File): Boolean {
-        val backupDir = this.cacheDir.absolutePath + "/${System.currentTimeMillis()}"
+    /** Restore: offer a detected Downloads backup first, else a
+     *  picker pre-pointed at Downloads. No storage permission. */
+    private fun restoreFlow() {
+        Thread {
+            val found = ModUpdater.findModBackup(this)
+            mainHandler.post {
+                if (isFinishing) return@post
+                if (found != null) {
+                    val date = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                        .format(found.modifiedMs)
+                    AlertDialog.Builder(this)
+                        .setTitle("Restore backup?")
+                        .setMessage(
+                            "Found ${found.name} in Downloads ($date).\n\n" +
+                                "Restoring replaces your current profiles, " +
+                                "subscriptions and settings, then restarts the app."
+                        )
+                        .setPositiveButton("Restore") { _, _ -> restoreFromUri(found.uri) }
+                        .setNeutralButton("Pick another file") { _, _ -> showFileChooser() }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                } else {
+                    showFileChooser()
+                }
+            }
+        }.start()
+    }
 
-        if (!ZipUtil.unzipToFolder(zipFile, backupDir)) {
-            return false
-        }
-
-        val count = MMKV.restoreAllFromDirectory(backupDir)
-        return count > 0
+    private fun restoreFromUri(uri: android.net.Uri) {
+        Thread {
+            val ok = ModBackup.restoreFromUri(this, uri)
+            mainHandler.post {
+                if (!ok && !isFinishing) toast(R.string.toast_failure)
+            }
+        }.start()
     }
 
     private fun showFileChooser() {
-        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-            type = "*/*"
+        val expected = ModBackup.backupFileName(ModUpdater.currentMod())
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(
+                Intent.EXTRA_MIME_TYPES,
+                arrayOf("application/zip", "application/octet-stream")
+            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                putExtra(
+                    android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                    android.provider.DocumentsContract.buildDocumentUri(
+                        "com.android.externalstorage.documents",
+                        "primary:Download/$expected"
+                    )
+                )
+            }
         }
-
         try {
-            chooseFile.launch(Intent.createChooser(intent, getString(R.string.title_file_chooser)))
+            chooseFile.launch(intent)
         } catch (ex: android.content.ActivityNotFoundException) {
-            Log.e(AppConfig.ANG_PACKAGE, "File chooser activity not found: ${ex.message}", ex)
+            Log.e(AppConfig.ANG_PACKAGE, "File chooser not found: ${ex.message}", ex)
             toast(R.string.toast_require_file_manager)
         }
     }
@@ -186,23 +202,7 @@ class AboutActivity : BaseActivity() {
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val uri = result.data?.data
             if (result.resultCode == RESULT_OK && uri != null) {
-                try {
-                    val targetFile =
-                        File(this.cacheDir.absolutePath, "${System.currentTimeMillis()}.zip")
-                    contentResolver.openInputStream(uri).use { input ->
-                        targetFile.outputStream().use { fileOut ->
-                            input?.copyTo(fileOut)
-                        }
-                    }
-                    if (restoreConfiguration(targetFile)) {
-                        toast(R.string.toast_success)
-                    } else {
-                        toast(R.string.toast_failure)
-                    }
-                } catch (e: Exception) {
-                    Log.e(AppConfig.ANG_PACKAGE, "Error during file restore: ${e.message}", e)
-                    toast(R.string.toast_failure)
-                }
+                restoreFromUri(uri)
             }
         }
 
@@ -349,56 +349,65 @@ class AboutActivity : BaseActivity() {
      * (survives uninstall), then guide uninstall -> install -> restore.
      */
     private fun showSignatureMismatch(release: ModUpdater.Release, apk: File) {
-        AlertDialog.Builder(this)
-            .setTitle("One extra step needed")
-            .setMessage(
-                "Mod${release.mod} downloaded and verified, but it is signed with a " +
-                    "different key than the installed app (builds currently use a " +
-                    "fresh debug key each time), so Android won't install it over " +
-                    "the top.\n\n" +
-                    "Tap \"Backup & continue\" and I will:\n" +
-                    "1. Save a full backup (profiles + subscriptions) to Downloads\n" +
-                    "2. Save the Mod${release.mod} APK to Downloads\n" +
-                    "3. Open the uninstall screen\n\n" +
-                    "After uninstalling, open Downloads, tap the APK to install, " +
-                    "then About → Restore configuration and pick the backup zip.\n\n" +
-                    "Once a stable signing key is set up (see SIGNING-SETUP), " +
-                    "updates will install over the top with one tap."
-            )
-            .setPositiveButton("Backup & continue") { _, _ ->
-                Thread {
-                    val backup = backupConfiguration(cacheDir.absolutePath)
-                    val backupSaved = if (backup.first) {
-                        ModUpdater.copyToDownloads(
-                            this, File(backup.second), File(backup.second).name
-                        )
-                    } else null
-                    val apkSaved = ModUpdater.copyToDownloads(this, apk, apk.name)
-                    mainHandler.post {
-                        if (isFinishing) return@post
-                        AlertDialog.Builder(this)
-                            .setTitle("Saved to Downloads")
-                            .setMessage(
-                                "Backup: ${backupSaved ?: "FAILED — use Share configuration first!"}\n" +
-                                    "APK: ${apkSaved ?: "FAILED — re-download after uninstall"}\n\n" +
-                                    "Now uninstall this app, then install the APK " +
-                                    "from Downloads and restore the backup."
-                            )
-                            .setPositiveButton("Uninstall now") { _, _ ->
-                                try {
-                                    startActivity(ModUpdater.uninstallIntent(this))
-                                } catch (e: Exception) {
-                                    toast(R.string.toast_failure)
-                                }
-                            }
-                            .setNegativeButton("Later", null)
-                            .show()
-                    }
-                }.start()
-            }
-            .setNeutralButton("Try install anyway") { _, _ -> installApk(apk) }
-            .setNegativeButton("Later", null)
+        // Automatic: stop VPN, verified backup + APK to Downloads,
+        // then ONE dialog. No extra taps, never strand the user:
+        // uninstall is blocked if the backup failed.
+        val progress = AlertDialog.Builder(this)
+            .setTitle("Preparing update…")
+            .setMessage("Saving your backup and the Mod${release.mod} APK to Downloads…")
+            .setCancelable(false)
             .show()
+        Thread {
+            Utils.stopVService(this)
+            Thread.sleep(600)
+            val backupFile = ModBackup.createBackup(this, release.mod)
+            val backupSaved = backupFile?.let {
+                ModUpdater.saveToDownloads(
+                    this, it, ModBackup.backupFileName(release.mod), "application/zip"
+                )?.second
+            }
+            val apkSaved = ModUpdater.saveToDownloads(
+                this, apk, apk.name, "application/vnd.android.package-archive"
+            )?.second
+            mainHandler.post {
+                progress.dismiss()
+                if (isFinishing) return@post
+                val backupOk = backupSaved != null
+                val dialog = AlertDialog.Builder(this)
+                    .setTitle(if (backupOk) "Ready to update" else "Backup failed")
+                    .setMessage(
+                        if (backupOk) {
+                            "Your configs are backed up and the new version is saved.\n\n" +
+                                "Downloads:\n" +
+                                "• $backupSaved (your backup)\n" +
+                                "• ${apkSaved ?: apk.name} (Mod${release.mod})\n\n" +
+                                "1. Tap Uninstall now and confirm.\n" +
+                                "2. Open Downloads, tap the APK, install it.\n" +
+                                "3. Open the app — it will ask to restore your " +
+                                "configs. One tap and you're back.\n\n" +
+                                "(Android needs this because each build is signed " +
+                                "with a fresh key. With a stable signing key, " +
+                                "updates install over the top.)"
+                        } else {
+                            "I could not save a verified backup to Downloads, " +
+                                "so I will NOT uninstall — your configs would be lost.\n\n" +
+                                "Use Share configuration to save a backup somewhere " +
+                                "safe first, then try again."
+                        }
+                    )
+                    .setNegativeButton("Later", null)
+                if (backupOk) {
+                    dialog.setPositiveButton("Uninstall now") { _, _ ->
+                        try {
+                            startActivity(ModUpdater.uninstallIntent(this))
+                        } catch (e: Exception) {
+                            toast(R.string.toast_failure)
+                        }
+                    }
+                }
+                dialog.show()
+            }
+        }.start()
     }
 
     private fun showUpdateMessage(message: String) {

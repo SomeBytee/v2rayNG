@@ -14,5 +14,9 @@ interface ServiceControl {
     /** Final teardown after the core stopped: TUN, tun2socks, stopSelf. */
     fun teardown()
 
+    /** Switch-internal teardown: TUN/tun2socks only, service stays
+     *  alive (no stopSelf) so the next start reuses it cleanly. */
+    fun teardownCore() = teardown()
+
     fun vpnProtect(socket: Int): Boolean
 }

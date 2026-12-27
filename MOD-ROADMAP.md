@@ -198,3 +198,30 @@ so uninstall the previous CI build before installing a newer one.
   connections and can hurt bulk downloads.
   CI note: Actions re-enabled by maintainer 2026-12-27 after fork
   usage limit paused workflows; this commit triggers the Mod6 build.
+
+
+## Mod7 (2026-12-27)
+- Connected ping fixed: bottom bar never disabled, immediate
+  "Testing..." every tap, ping queued during STARTING instead of
+  silent-dropped, 6s lease supersedes wedged native measureDelay,
+  sidecar profiles (Hy2/SSH/WG/AWG/DNSTT/Slipstream) ping through
+  the live sidecar SOCKS with a 4s bound, generation-tagged UI
+  watchdog. Rapid taps coalesce into the in-flight ping.
+- Switch oscillation fixed: desired-state mailbox (latest intent
+  only) replaces the FIFO restart queue; A->B->A->B coalesces to
+  the final tap (<=2 cycles), switch teardown no longer broadcasts
+  STOP or stopSelfs the service, stale state broadcasts dropped
+  by seq, FAB acts on user intent, disconnect mid-storm wins.
+- Easier update/restore: signature-mismatch update now auto-saves
+  a verified backup (v2rayNG-ModN-backup.zip, all MMKV stores +
+  metadata + custom assets) and the APK to Downloads with correct
+  MIME types and actual filenames, one dialog, uninstall blocked
+  if backup fails. First launch after reinstall offers one-tap
+  Restore (auto-detected when scoped storage allows, else picker
+  pre-pointed at Downloads; Android hides a previous install's
+  non-media Downloads files on API 33+, so that one file tap is
+  unavoidable without broad storage permission). About > Restore
+  offers the detected backup first, no permission prompt. Restore
+  rehydrates Settings prefs, zip-slip guarded, restarts process.
+  True install-over still needs the stable signing key
+  (SIGNING-SETUP); then this flow goes dormant automatically.

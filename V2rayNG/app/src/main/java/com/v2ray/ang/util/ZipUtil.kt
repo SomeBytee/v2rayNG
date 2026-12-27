@@ -25,7 +25,7 @@ object ZipUtil {
             val filesToCompress = ArrayList<String>()
             val directory = File(folderPath)
             if (directory.isDirectory) {
-                directory.listFiles()?.forEach {
+                directory.walkTopDown().forEach {
                     if (it.isFile) {
                         filesToCompress.add(it.absolutePath)
                     }
@@ -38,7 +38,7 @@ object ZipUtil {
             val zos = ZipOutputStream(FileOutputStream(outputZipFilePath))
 
             filesToCompress.forEach { file ->
-                val ze = ZipEntry(File(file).name)
+                val ze = ZipEntry(File(file).relativeTo(directory).path)
                 zos.putNextEntry(ze)
                 val inputStream = FileInputStream(file)
                 while (true) {
@@ -69,9 +69,16 @@ object ZipUtil {
         try {
             ZipFile(zipFile).use { zip ->
                 zip.entries().asSequence().forEach { entry ->
+                    // Zip-slip guard: never write outside dest.
+                    val destFile = File(destDirectory, entry.name)
+                    if (!destFile.canonicalPath.startsWith(
+                            File(destDirectory).canonicalPath + File.separator
+                        )
+                    ) return@forEach
                     zip.getInputStream(entry).use { input ->
-                        val filePath = destDirectory + File.separator + entry.name
+                        val filePath = destFile.absolutePath
                         if (!entry.isDirectory) {
+                            destFile.parentFile?.mkdirs()
                             // if the entry is a file, extracts it
                             extractFile(input, filePath)
                         } else {

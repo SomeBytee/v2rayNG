@@ -314,6 +314,11 @@ class V2RayVpnService : VpnService(), ServiceControl {
     }
 
     override fun teardown() {
+        teardownCore()
+        stopSelf()
+    }
+
+    override fun teardownCore() {
         isRunning = false
         tunGeneration++
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -337,7 +342,6 @@ class V2RayVpnService : VpnService(), ServiceControl {
                 Log.d(packageName, e.toString())
             }
         }
-        stopSelf()
         try {
             mInterface?.close()
         } catch (ignored: Exception) {

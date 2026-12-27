@@ -286,20 +286,41 @@ object ModUpdater {
     fun uninstallIntent(context: Context): Intent =
         Intent(Intent.ACTION_DELETE, Uri.parse("package:${context.packageName}"))
 
+    data class DetectedBackup(
+        val uri: Uri, val name: String, val modifiedMs: Long, val size: Long
+    )
+
     /**
-     * Copy a file into the public Downloads folder so it survives uninstalling
-     * this app. Returns a display name on success, null on failure.
+     * Save a file into public Downloads (survives uninstall).
+     * Deletes our own previous same-name entry first, returns the
+     * ACTUAL display name (MediaProvider may rename on collision).
      */
-    fun copyToDownloads(context: Context, src: File, displayName: String): String? {
+    fun saveToDownloads(
+        context: Context, src: File, displayName: String, mimeType: String
+    ): Pair<Uri, String>? {
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = context.contentResolver
+                resolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.Downloads._ID),
+                    "${MediaStore.Downloads.DISPLAY_NAME}=?",
+                    arrayOf(displayName), null
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        resolver.delete(
+                            android.content.ContentUris.withAppendedId(
+                                MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0)
+                            ), null, null
+                        )
+                    }
+                }
                 val values = android.content.ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, displayName)
-                    put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                    put(MediaStore.Downloads.MIME_TYPE, mimeType)
                     put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
                     put(MediaStore.Downloads.IS_PENDING, 1)
                 }
-                val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: return null
                 resolver.openOutputStream(uri)?.use { out ->
@@ -308,7 +329,11 @@ object ModUpdater {
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
-                displayName
+                val actual = resolver.query(
+                    uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null
+                )?.use { if (it.moveToFirst()) it.getString(0) else displayName }
+                    ?: displayName
+                uri to actual
             } else {
                 @Suppress("DEPRECATION")
                 val dir = Environment.getExternalStoragePublicDirectory(
@@ -317,10 +342,58 @@ object ModUpdater {
                 dir.mkdirs()
                 val dest = File(dir, displayName)
                 src.copyTo(dest, overwrite = true)
-                displayName
+                Uri.fromFile(dest) to displayName
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun copyToDownloads(context: Context, src: File, displayName: String): String? =
+        saveToDownloads(context, src, displayName, "application/octet-stream")?.second
+
+    /**
+     * Best-effort auto-detect of a Mod backup in Downloads.
+     * NOTE: after uninstall/reinstall on API 33+, scoped storage
+     * hides the previous install's non-media Downloads files, so
+     * this returns null and the caller falls back to a picker
+     * pre-pointed at Downloads. Blocking; call off-main.
+     */
+    fun findModBackup(context: Context): DetectedBackup? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val proj = arrayOf(
+                    MediaStore.Downloads._ID, MediaStore.Downloads.DISPLAY_NAME,
+                    MediaStore.Downloads.DATE_MODIFIED, MediaStore.Downloads.SIZE
+                )
+                context.contentResolver.query(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI, proj,
+                    "${MediaStore.Downloads.DISPLAY_NAME} LIKE 'v2rayNG-Mod%-backup.zip'",
+                    null, "${MediaStore.Downloads.DATE_MODIFIED} DESC"
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        return DetectedBackup(
+                            android.content.ContentUris.withAppendedId(
+                                MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0)
+                            ),
+                            c.getString(1), c.getLong(2) * 1000, c.getLong(3)
+                        )
+                    }
+                }
+                null
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = Environment.getExternalStoragePublicDirectory(
+                    Environment.DIRECTORY_DOWNLOADS
+                )
+                dir.listFiles()
+                    ?.filter { it.name.matches(Regex("""v2rayNG-Mod\d+-backup\.zip""")) }
+                    ?.maxByOrNull { it.lastModified() }
+                    ?.let { DetectedBackup(Uri.fromFile(it), it.name, it.lastModified(), it.length()) }
             }
         } catch (e: Exception) {
             null
         }
     }
 }
+

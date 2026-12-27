@@ -31,6 +31,7 @@ import com.v2ray.ang.handler.V2rayConfigManager
 import com.v2ray.ang.ui.MainActivity
 import com.v2ray.ang.util.MessageUtil
 import com.v2ray.ang.util.PluginUtil
+import com.v2ray.ang.util.SpeedtestUtil
 import com.v2ray.ang.util.Utils
 import go.Seq
 import kotlinx.coroutines.CoroutineScope
@@ -82,10 +83,20 @@ object V2RayServiceManager {
     private val controlExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "mod-control").apply { isDaemon = true }
     }
-    private val pingExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "mod-ping").apply { isDaemon = true }
-    }
     private val pingInFlight = AtomicBoolean(false)
+    @Volatile private var pendingPing = false
+    @Volatile private var pingStartedAt = 0L
+    private val pingSeq = AtomicLong(0)
+    @Volatile private var runningSidecarPort: Int? = null
+
+    // Mod7 desired-state mailbox: only the LATEST intent is kept.
+    // Rapid A->B->A->B switching coalesces to the final tap instead
+    // of replaying every queued restart (Mod6 oscillation bug).
+    private data class Desired(val running: Boolean, val guid: String?, val force: Boolean, val seq: Long)
+    private val desired = AtomicReference(Desired(false, null, false, 0))
+    private val desiredSeq = AtomicLong(0)
+    @Volatile private var appliedSeq = 0L
+    private val workerActive = AtomicBoolean(false)
 
     val v2rayPoint: V2RayPoint = Libv2ray.newV2RayPoint(V2RayCallback(), Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1)
     private val mMsgReceive = ReceiveMessageHandler()
@@ -114,7 +125,7 @@ object V2RayServiceManager {
 
     private fun stage(msg: String, t0: Long = 0L) {
         val extra = if (t0 > 0) " +${SystemClock.elapsedRealtime() - t0}ms" else ""
-        Log.d(ANG_PACKAGE, "mod6: $msg gen=${generation.get()} state=${state.get()}$extra")
+        Log.d(ANG_PACKAGE, "mod7: $msg gen=${generation.get()} state=${state.get()}$extra")
     }
 
     private fun registerReceiver(service: Service) {
@@ -195,69 +206,102 @@ object V2RayServiceManager {
         setupFailed = true
     }
 
-    /** Enqueue a start (or switch if another profile is running). */
-    fun startV2rayPoint() {
-        controlExecutor.execute {
-            try {
-                handleStart()
-            } catch (e: Exception) {
-                Log.d(ANG_PACKAGE, "mod6: handleStart error $e")
-            }
+    fun submitIntent(running: Boolean, guid: String? = null, force: Boolean = false) {
+        val seq = desiredSeq.incrementAndGet()
+        desired.set(Desired(running, guid, force, seq))
+        stage("intent running=$running guid=$guid force=$force seq=$seq")
+        if (!running) {
+            // Disconnect always wins: kill pending ping, arm watchdog
+            // keyed to this seq so a superseded start can't kill us.
+            generation.incrementAndGet()
+            pendingPing = false
+            stopRequestedAt = SystemClock.elapsedRealtime()
+            Thread {
+                Thread.sleep(START_STUCK_MS)
+                if (state.get() == State.STARTING && desired.get().seq == seq &&
+                    !desired.get().running &&
+                    SystemClock.elapsedRealtime() - stopRequestedAt >= START_STUCK_MS
+                ) {
+                    Log.d(ANG_PACKAGE, "mod7: WATCHDOG start wedged, killing daemon")
+                    Process.killProcess(Process.myPid())
+                }
+            }.apply { isDaemon = true }.start()
+        }
+        if (workerActive.compareAndSet(false, true)) {
+            controlExecutor.execute { drainIntents() }
         }
     }
 
-    /** Enqueue a guaranteed, bounded stop. Disconnect always wins. */
-    fun requestStop() {
-        stopRequestedAt = SystemClock.elapsedRealtime()
-        // Watchdog: if a start is wedged in native code and stop
-        // cannot even be processed, kill the daemon process.
-        Thread {
-            Thread.sleep(START_STUCK_MS)
-            if (state.get() == State.STARTING &&
-                SystemClock.elapsedRealtime() - stopRequestedAt >= START_STUCK_MS
+    private fun drainIntents() {
+        try {
+            while (true) {
+                val d = desired.get()
+                if (d.seq == appliedSeq) break
+                try {
+                    applyIntent(d)
+                } catch (e: Exception) {
+                    Log.d(ANG_PACKAGE, "mod7: applyIntent error $e")
+                }
+                appliedSeq = d.seq
+            }
+        } finally {
+            workerActive.set(false)
+            if (desired.get().seq != appliedSeq &&
+                workerActive.compareAndSet(false, true)
             ) {
-                Log.d(ANG_PACKAGE, "mod6: WATCHDOG start wedged, killing daemon")
-                Process.killProcess(Process.myPid())
-            }
-        }.apply { isDaemon = true }.start()
-        controlExecutor.execute {
-            try {
-                handleStop()
-            } catch (e: Exception) {
-                Log.d(ANG_PACKAGE, "mod6: handleStop error $e")
+                controlExecutor.execute { drainIntents() }
             }
         }
     }
 
-    fun stopV2rayPoint() = requestStop()
-
-    /** Atomic restart/switch: stop then start latest selected, serialized. */
-    fun requestRestart() {
-        controlExecutor.execute {
-            try {
-                if (state.get() != State.STOPPED) handleStopLocked()
-                handleStart()
-            } catch (e: Exception) {
-                Log.d(ANG_PACKAGE, "mod6: restart error $e")
+    private fun applyIntent(d: Desired) {
+        if (!d.running) {
+            if (state.get() != State.STOPPED || v2rayPoint.isRunning) {
+                handleStopLocked(terminal = true, seq = d.seq)
+            } else {
+                serviceControl?.get()?.getService()?.let {
+                    MessageUtil.sendMsg2UI(it, AppConfig.MSG_STATE_STOP_SUCCESS, d.seq.toString())
+                }
+                serviceControl?.get()?.teardown()
             }
+            return
         }
-    }
-
-    fun onServiceDestroyed() {
-        if (state.get() != State.STOPPED) requestStop()
-    }
-
-    private fun handleStart() {
-        val service = serviceControl?.get()?.getService() ?: return
-        val guid = MmkvManager.getSelectServer() ?: return
-        if (state.get() == State.RUNNING && runningGuid == guid && v2rayPoint.isRunning) {
-            stage("start ignored, already running $guid")
+        val guid = d.guid ?: MmkvManager.getSelectServer() ?: return
+        if (!d.force && state.get() == State.RUNNING && runningGuid == guid && v2rayPoint.isRunning) {
+            stage("already running final intent $guid")
+            serviceControl?.get()?.getService()?.let {
+                MessageUtil.sendMsg2UI(it, AppConfig.MSG_STATE_START_SUCCESS, d.seq.toString())
+            }
             return
         }
         if (state.get() != State.STOPPED) {
-            // Switch: tear the old one down first, on this thread.
-            handleStopLocked()
+            // Switch teardown: no STOP broadcast, no stopSelf.
+            handleStopLocked(terminal = false, seq = d.seq)
         }
+        handleStart(guid, d.seq)
+    }
+
+    /** Start (or switch to) the selected profile. Coalesced. */
+    fun startV2rayPoint() = submitIntent(true, MmkvManager.getSelectServer())
+
+    /** Guaranteed, bounded stop. Disconnect always wins. */
+    fun requestStop() = submitIntent(false)
+
+    fun stopV2rayPoint() = requestStop()
+
+    /** Switch/restart to [guid] (default: selected). Coalesced. */
+    fun requestRestart(guid: String? = null, force: Boolean = false) =
+        submitIntent(true, guid ?: MmkvManager.getSelectServer(), force)
+
+    fun onServiceDestroyed() {
+        // Ignore destruction of a service superseded by a newer
+        // running intent; only stop on unexpected destruction.
+        if (desired.get().running && desired.get().seq > appliedSeq) return
+        if (state.get() != State.STOPPED) requestStop()
+    }
+
+    private fun handleStart(guid: String, seq: Long) {
+        val service = serviceControl?.get()?.getService() ?: return
         val config = MmkvManager.decodeServerConfig(guid) ?: return
         val gen = generation.incrementAndGet()
         val t0 = SystemClock.elapsedRealtime()
@@ -268,8 +312,8 @@ object V2RayServiceManager {
         val result = V2rayConfigManager.getV2rayConfig(service, guid)
         if (!result.status) {
             state.set(State.STOPPED)
-            MessageUtil.sendMsg2UI(service, AppConfig.MSG_STATE_START_FAILURE, "")
-            serviceControl?.get()?.teardown()
+            MessageUtil.sendMsg2UI(service, AppConfig.MSG_STATE_START_FAILURE, seq.toString())
+            if (desired.get().seq == seq) serviceControl?.get()?.teardown()
             return
         }
         stage("config generated", t0)
@@ -278,6 +322,9 @@ object V2RayServiceManager {
         v2rayPoint.domainName = result.domainPort
         currentConfig = config
         runningGuid = guid
+        runningSidecarPort = if (PluginUtil.isPluginProfile(config)) {
+            result.domainPort.substringAfterLast(':').toIntOrNull()
+        } else null
 
         // Foreground notification immediately (Android 12+ FGS deadline),
         // before any native work.
@@ -295,41 +342,41 @@ object V2RayServiceManager {
 
         if (v2rayPoint.isRunning && !setupFailed && generation.get() == gen) {
             state.set(State.RUNNING)
-            MessageUtil.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, "")
+            MessageUtil.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, seq.toString())
             showNotification()
             startSpeedNotification()
             stage("connected", t0)
+            if (pendingPing) {
+                pendingPing = false
+                measureV2rayDelay()
+            }
         } else {
             if (v2rayPoint.isRunning) stopLoopBounded()
             PluginUtil.stopPlugin()
             state.set(State.STOPPED)
             runningGuid = null
-            MessageUtil.sendMsg2UI(service, AppConfig.MSG_STATE_START_FAILURE, "")
-            cancelNotification()
-            serviceControl?.get()?.teardown()
+            runningSidecarPort = null
+            MessageUtil.sendMsg2UI(service, AppConfig.MSG_STATE_START_FAILURE, seq.toString())
+            if (desired.get().seq == seq) {
+                cancelNotification()
+                serviceControl?.get()?.teardown()
+            }
             stage("start failed", t0)
         }
     }
 
-    private fun handleStop() {
-        if (state.get() == State.STOPPED && !v2rayPoint.isRunning) {
-            // Still tell UI + make sure service is gone.
-            serviceControl?.get()?.getService()?.let {
-                MessageUtil.sendMsg2UI(it, AppConfig.MSG_STATE_STOP_SUCCESS, "")
-            }
-            serviceControl?.get()?.teardown()
-            return
-        }
-        handleStopLocked()
-    }
-
-    /** Runs only on the control thread. Bounded and idempotent. */
-    private fun handleStopLocked() {
+    /**
+     * Runs only on the control thread. Bounded and idempotent.
+     * [terminal]=true: real disconnect (broadcast + service teardown).
+     * false: switch-internal teardown (silent, service stays alive).
+     */
+    private fun handleStopLocked(terminal: Boolean, seq: Long) {
         val service = serviceControl?.get()?.getService()
         val t0 = SystemClock.elapsedRealtime()
         generation.incrementAndGet() // invalidate ping/results
+        pendingPing = false
         state.set(State.STOPPING)
-        stage("stop begin", t0)
+        stage("stop begin terminal=$terminal", t0)
         stopSpeedNotification()
         PluginUtil.stopPlugin()
         stage("sidecar stopped", t0)
@@ -337,17 +384,20 @@ object V2RayServiceManager {
         stage("core stopped=$stopped", t0)
         state.set(State.STOPPED)
         runningGuid = null
+        runningSidecarPort = null
         currentConfig = null
-        if (service != null) {
-            MessageUtil.sendMsg2UI(service, AppConfig.MSG_STATE_STOP_SUCCESS, "")
+        if (terminal) {
+            if (service != null) {
+                MessageUtil.sendMsg2UI(service, AppConfig.MSG_STATE_STOP_SUCCESS, seq.toString())
+            }
+            cancelNotification()
+            serviceControl?.get()?.teardown()
+        } else {
+            serviceControl?.get()?.teardownCore()
         }
-        cancelNotification()
-        serviceControl?.get()?.teardown()
         stage("stopped", t0)
         if (!stopped) {
-            // Native core wedged: daemon process kill is the
-            // guaranteed disconnect. UI process survives.
-            Log.d(ANG_PACKAGE, "mod6: WATCHDOG stopLoop timeout, killing daemon")
+            Log.d(ANG_PACKAGE, "mod7: WATCHDOG stopLoop timeout, killing daemon")
             Process.killProcess(Process.myPid())
         }
     }
@@ -377,15 +427,17 @@ object V2RayServiceManager {
                     } else {
                         AppConfig.MSG_STATE_NOT_RUNNING
                     }
-                    MessageUtil.sendMsg2UI(serviceControl.getService(), key, "")
+                    MessageUtil.sendMsg2UI(serviceControl.getService(), key, desiredSeq.get().toString())
                 }
                 AppConfig.MSG_STATE_STOP -> {
-                    Log.d(ANG_PACKAGE, "mod6: stop requested")
+                    Log.d(ANG_PACKAGE, "mod7: stop requested")
                     requestStop()
                 }
                 AppConfig.MSG_STATE_RESTART -> {
-                    Log.d(ANG_PACKAGE, "mod6: restart/switch requested")
-                    requestRestart()
+                    val guid = intent.getStringExtra("content")?.takeIf { it.isNotBlank() }
+                    Log.d(ANG_PACKAGE, "mod7: restart/switch requested guid=$guid")
+                    // Empty guid = notification restart of current: force cycle.
+                    requestRestart(guid, force = guid == null)
                 }
                 AppConfig.MSG_MEASURE_DELAY -> measureV2rayDelay()
             }
@@ -397,25 +449,52 @@ object V2RayServiceManager {
     }
 
     private fun measureV2rayDelay() {
-        if (state.get() != State.RUNNING) return
-        if (!pingInFlight.compareAndSet(false, true)) {
-            stage("ping ignored, already in flight")
-            return
+        when (state.get()) {
+            State.STARTING -> {
+                // Never silent-drop: run as soon as connected.
+                pendingPing = true
+                stage("ping queued until connected")
+                return
+            }
+            State.STOPPING, State.STOPPED -> return // disconnect wins
+            State.RUNNING -> {}
         }
+        val now = SystemClock.elapsedRealtime()
+        if (!pingInFlight.compareAndSet(false, true)) {
+            if (now - pingStartedAt < 6000) {
+                stage("ping coalesced into in-flight")
+                return
+            }
+            // Lease expired: supersede a wedged native call; its
+            // late result is dropped by the seq check below.
+            stage("ping lease expired, superseding")
+        }
+        pingStartedAt = now
+        val mySeq = pingSeq.incrementAndGet()
         val gen = generation.get()
         val guid = runningGuid
-        pingExecutor.execute {
+        val port = runningSidecarPort
+        Thread {
             try {
-                val service = serviceControl?.get()?.getService() ?: return@execute
                 var time = -1L
-                var errstr = ""
-                if (state.get() == State.RUNNING && v2rayPoint.isRunning) {
+                var errstr = "timeout"
+                if (port != null) {
+                    // Sidecar (Hy2/SSH/WG/AWG/DNSTT/Slipstream): HTTP
+                    // ping straight through the LIVE sidecar SOCKS,
+                    // hard-bounded, no core hop.
+                    val r = SpeedtestUtil.testSocksConnection(port, 4000)
+                    time = r.first
+                    if (time == -1L) errstr = r.second
+                } else if (v2rayPoint.isRunning) {
+                    val t0 = SystemClock.elapsedRealtime()
                     try {
                         time = v2rayPoint.measureDelay(Utils.getDelayTestUrl())
                     } catch (e: Exception) {
                         errstr = e.message?.substringAfter("\":") ?: "empty message"
                     }
-                    if (time == -1L && generation.get() == gen && state.get() == State.RUNNING) {
+                    if (time == -1L && SystemClock.elapsedRealtime() - t0 < 1500 &&
+                        generation.get() == gen && state.get() == State.RUNNING
+                    ) {
                         try {
                             time = v2rayPoint.measureDelay(Utils.getDelayTestUrl(true))
                         } catch (e: Exception) {
@@ -423,10 +502,11 @@ object V2RayServiceManager {
                         }
                     }
                 }
-                if (generation.get() != gen || runningGuid != guid) {
+                if (pingSeq.get() != mySeq || generation.get() != gen || runningGuid != guid) {
                     stage("ping result dropped (stale)")
-                    return@execute
+                    return@Thread
                 }
+                val service = serviceControl?.get()?.getService() ?: return@Thread
                 val result = if (time == -1L) {
                     service.getString(R.string.connection_test_error, errstr)
                 } else {
@@ -434,9 +514,13 @@ object V2RayServiceManager {
                 }
                 MessageUtil.sendMsg2UI(service, AppConfig.MSG_MEASURE_DELAY_SUCCESS, result)
             } finally {
-                pingInFlight.set(false)
+                if (pingSeq.get() == mySeq) pingInFlight.set(false)
+                if (pendingPing && state.get() == State.RUNNING) {
+                    pendingPing = false
+                    measureV2rayDelay()
+                }
             }
-        }
+        }.apply { isDaemon = true; name = "mod-ping" }.start()
     }
 
     private fun showNotification() {
@@ -483,7 +567,7 @@ object V2RayServiceManager {
         try {
             service.startForeground(NOTIFICATION_ID, mBuilder?.build())
         } catch (e: Exception) {
-            Log.d(ANG_PACKAGE, "mod6: startForeground $e")
+            Log.d(ANG_PACKAGE, "mod7: startForeground $e")
         }
     }
 

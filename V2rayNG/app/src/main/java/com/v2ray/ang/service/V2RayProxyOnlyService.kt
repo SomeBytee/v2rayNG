@@ -42,6 +42,10 @@ class V2RayProxyOnlyService : Service(), ServiceControl {
         stopSelf()
     }
 
+    override fun teardownCore() {
+        // Nothing to tear down; keep service alive for switch.
+    }
+
     override fun vpnProtect(socket: Int): Boolean {
         return true
     }

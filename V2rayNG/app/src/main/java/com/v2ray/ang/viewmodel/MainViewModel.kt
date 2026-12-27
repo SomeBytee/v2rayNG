@@ -45,7 +45,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val updateTestResultAction by lazy { MutableLiveData<String>() }
     private val tcpingTestScope by lazy { CoroutineScope(Dispatchers.IO) }
     @Volatile private var pingInFlight = false
+    @Volatile private var pingGen = 0
+    private var pingWatchdog: Job? = null
     @Volatile private var batchGeneration = 0
+    /** User intent (FAB action source), not broadcast state. */
+    @Volatile var desiredRunning = false
+    private var lastStateSeq = -1L
+    fun isPingInFlight() = pingInFlight
 
     /**
      * Refer to the official documentation for [registerReceiver](https://developer.android.com/reference/androidx/core/content/ContextCompat#registerReceiver(android.content.Context,android.content.BroadcastReceiver,android.content.IntentFilter,int):
@@ -180,6 +186,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelAllTests() {
         batchGeneration++
+        pingGen++
+        pingWatchdog?.cancel()
         pingInFlight = false
         tcpingTestScope.coroutineContext[Job]?.cancelChildren()
         SpeedtestUtil.closeAllTcpSockets()
@@ -227,14 +235,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Single-flight: tap storms are coalesced, never queued. */
+    /** Single-flight: tap storms coalesce into the in-flight ping. */
     fun testCurrentServerRealPing(): Boolean {
         if (pingInFlight) return false
         pingInFlight = true
+        val gen = ++pingGen
         MessageUtil.sendMsg2Service(getApplication(), AppConfig.MSG_MEASURE_DELAY, "")
-        viewModelScope.launch {
-            kotlinx.coroutines.delay(9000)
-            if (pingInFlight) {
+        pingWatchdog?.cancel()
+        pingWatchdog = viewModelScope.launch {
+            kotlinx.coroutines.delay(7000)
+            if (pingInFlight && gen == pingGen) {
                 pingInFlight = false
                 updateTestResultAction.value =
                     getApplication<AngApplication>().getString(R.string.connection_test_error, "timeout")
@@ -366,31 +376,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val mMsgReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
-            when (intent?.getIntExtra("key", 0)) {
+            val key = intent?.getIntExtra("key", 0) ?: 0
+            // Drop stale state broadcasts (seq from daemon mailbox).
+            if (key in listOf(
+                    AppConfig.MSG_STATE_RUNNING, AppConfig.MSG_STATE_NOT_RUNNING,
+                    AppConfig.MSG_STATE_START_SUCCESS, AppConfig.MSG_STATE_START_FAILURE,
+                    AppConfig.MSG_STATE_STOP_SUCCESS
+                )
+            ) {
+                val seq = intent?.getStringExtra("content")?.toLongOrNull()
+                if (seq != null) {
+                    if (seq < lastStateSeq) return
+                    lastStateSeq = seq
+                }
+            }
+            when (key) {
                 AppConfig.MSG_STATE_RUNNING -> {
+                    desiredRunning = true
                     isRunning.value = true
                 }
 
                 AppConfig.MSG_STATE_NOT_RUNNING -> {
-                    isRunning.value = false
+                    if (!desiredRunning) isRunning.value = false
                 }
 
                 AppConfig.MSG_STATE_START_SUCCESS -> {
                     getApplication<AngApplication>().toast(R.string.toast_services_success)
+                    desiredRunning = true
                     isRunning.value = true
                 }
 
                 AppConfig.MSG_STATE_START_FAILURE -> {
                     getApplication<AngApplication>().toast(R.string.toast_services_failure)
+                    desiredRunning = false
                     isRunning.value = false
                 }
 
                 AppConfig.MSG_STATE_STOP_SUCCESS -> {
+                    pingGen++
+                    pingWatchdog?.cancel()
                     pingInFlight = false
+                    desiredRunning = false
                     isRunning.value = false
                 }
 
                 AppConfig.MSG_MEASURE_DELAY_SUCCESS -> {
+                    pingWatchdog?.cancel()
                     pingInFlight = false
                     updateTestResultAction.value = intent.getStringExtra("content")
                 }

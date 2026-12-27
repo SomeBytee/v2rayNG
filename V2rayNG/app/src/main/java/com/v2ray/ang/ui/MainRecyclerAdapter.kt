@@ -172,12 +172,13 @@ class MainRecyclerAdapter(val activity: MainActivity) : RecyclerView.Adapter<Mai
                         notifyItemChanged(mActivity.mainViewModel.getPosition(selected.orEmpty()))
                     }
                     notifyItemChanged(mActivity.mainViewModel.getPosition(guid))
-                    if (isRunning) {
+                    if (isRunning || mActivity.mainViewModel.desiredRunning) {
                         // Immediate switch: cancel tests, daemon does
                         // serialized stop->start of the new selection.
                         mActivity.mainViewModel.cancelAllTests()
+                        mActivity.mainViewModel.desiredRunning = true
                         com.v2ray.ang.util.MessageUtil.sendMsg2Service(
-                            mActivity, AppConfig.MSG_STATE_RESTART, ""
+                            mActivity, AppConfig.MSG_STATE_RESTART, guid
                         )
                     }
                 }

@@ -39,6 +39,8 @@ import com.v2ray.ang.handler.MigrateManager
 import com.v2ray.ang.handler.MmkvManager
 import com.v2ray.ang.helper.SimpleItemTouchHelperCallback
 import com.v2ray.ang.service.V2RayServiceManager
+import com.v2ray.ang.util.ModBackup
+import com.v2ray.ang.util.ModUpdater
 import com.v2ray.ang.util.Utils
 import com.v2ray.ang.viewmodel.MainViewModel
 import kotlinx.coroutines.Dispatchers
@@ -140,8 +142,9 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
         setSupportActionBar(binding.toolbar)
 
         binding.fab.setOnClickListener {
-            if (mainViewModel.isRunning.value == true) {
-                // Optimistic: UI flips instantly, daemon confirms.
+            if (mainViewModel.desiredRunning) {
+                // Disconnect intent wins over any switch storm.
+                mainViewModel.desiredRunning = false
                 mainViewModel.cancelAllTests()
                 mainViewModel.isRunning.value = false
                 Utils.stopVService(this)
@@ -157,13 +160,13 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
             }
         }
         binding.layoutTest.setOnClickListener {
-            if (mainViewModel.isRunning.value == true) {
-                if (mainViewModel.testCurrentServerRealPing()) {
-                    binding.layoutTest.isEnabled = false
-                    setTestState(getString(R.string.connection_test_testing))
-                }
+            if (mainViewModel.desiredRunning || mainViewModel.isRunning.value == true) {
+                // Immediate feedback every tap; rapid taps coalesce
+                // into the in-flight ping. Never disable the bar.
+                setTestState(getString(R.string.connection_test_testing))
+                mainViewModel.testCurrentServerRealPing()
             } else {
-//                tv_test_state.text = getString(R.string.connection_test_fail)
+                setTestState(getString(R.string.connection_not_connected))
             }
         }
 
@@ -185,12 +188,7 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
         setupViewModel()
         migrateLegacy()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                pendingAction = Action.POST_NOTIFICATIONS
-                requestPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
+        maybeShowRestorePrompt()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -204,6 +202,93 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
         })
     }
 
+    private val restorePicker =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val uri = result.data?.data
+            if (result.resultCode == RESULT_OK && uri != null) {
+                Thread { ModBackup.restoreFromUri(this, uri) }.start()
+            } else {
+                requestNotificationPermission()
+            }
+        }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                this, Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingAction = Action.POST_NOTIFICATIONS
+            requestPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    /** Fresh install (e.g. after update uninstall): offer one-tap
+     *  restore of the Downloads backup. Never fires when profiles
+     *  already exist (install-over) or after Start fresh. */
+    private fun maybeShowRestorePrompt() {
+        val fresh = MmkvManager.decodeServerList().isEmpty() &&
+            !MmkvManager.decodeSettingsBool(AppConfig.PREF_MOD_RESTORE_PROMPT_DONE, false)
+        if (!fresh) {
+            requestNotificationPermission()
+            return
+        }
+        Thread {
+            val found = ModUpdater.findModBackup(this)
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                val expected = ModBackup.backupFileName(ModUpdater.currentMod())
+                val builder = AlertDialog.Builder(this)
+                    .setTitle("Restore your configs?")
+                    .setNegativeButton("Start fresh") { _, _ ->
+                        MmkvManager.encodeSettings(
+                            AppConfig.PREF_MOD_RESTORE_PROMPT_DONE, true
+                        )
+                        requestNotificationPermission()
+                    }
+                if (found != null) {
+                    builder.setMessage(
+                        "Found your backup ${found.name} in Downloads.\n\n" +
+                            "Tap Restore to bring back all profiles, " +
+                            "subscriptions and settings."
+                    ).setPositiveButton("Restore") { _, _ ->
+                        Thread { ModBackup.restoreFromUri(this, found.uri) }.start()
+                    }
+                } else {
+                    builder.setMessage(
+                        "If you just updated, your backup $expected is in " +
+                            "Downloads.\n\nTap Restore and pick that file — " +
+                            "all profiles, subscriptions and settings come back."
+                    ).setPositiveButton("Restore") { _, _ ->
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "*/*"
+                            putExtra(
+                                Intent.EXTRA_MIME_TYPES,
+                                arrayOf("application/zip", "application/octet-stream")
+                            )
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                putExtra(
+                                    android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                                    android.provider.DocumentsContract.buildDocumentUri(
+                                        "com.android.externalstorage.documents",
+                                        "primary:Download/$expected"
+                                    )
+                                )
+                            }
+                        }
+                        try {
+                            restorePicker.launch(intent)
+                        } catch (e: Exception) {
+                            requestNotificationPermission()
+                        }
+                    }
+                }
+                builder.show()
+            }
+        }.start()
+    }
+
     private fun setupViewModel() {
         mainViewModel.updateListAction.observe(this) { index ->
             if (index >= 0) {
@@ -213,7 +298,6 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
             }
         }
         mainViewModel.updateTestResultAction.observe(this) {
-            binding.layoutTest.isEnabled = true
             setTestState(it)
         }
         mainViewModel.isRunning.observe(this) { isRunning ->
@@ -221,7 +305,10 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
             if (isRunning) {
                 binding.fab.setImageResource(R.drawable.ic_stop_24dp)
                 binding.fab.backgroundTintList = ColorStateList.valueOf(ContextCompat.getColor(this, R.color.color_fab_active))
-                setTestState(getString(R.string.connection_connected))
+                // Don't clobber an in-flight ping's Testing/result.
+                if (!mainViewModel.isPingInFlight()) {
+                    setTestState(getString(R.string.connection_connected))
+                }
                 binding.layoutTest.isFocusable = true
             } else {
                 binding.fab.setImageResource(R.drawable.ic_play_24dp)
@@ -277,16 +364,17 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
             toast(R.string.title_file_chooser)
             return
         }
+        mainViewModel.desiredRunning = true
         mainViewModel.isRunning.value = true
         V2RayServiceManager.startV2Ray(this)
     }
 
     fun restartV2Ray() {
-        if (mainViewModel.isRunning.value == true) {
-            // Atomic daemon-side stop->start, no UI sleep race.
+        if (mainViewModel.desiredRunning) {
             mainViewModel.cancelAllTests()
             com.v2ray.ang.util.MessageUtil.sendMsg2Service(
-                this, AppConfig.MSG_STATE_RESTART, ""
+                this, AppConfig.MSG_STATE_RESTART,
+                MmkvManager.getSelectServer().orEmpty()
             )
         } else {
             startV2Ray()
