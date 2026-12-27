@@ -470,15 +470,24 @@ object V2RayServiceManager {
             State.STOPPING, State.STOPPED -> return // disconnect wins
             State.RUNNING -> {}
         }
-        // Mod9: EVERY tap registers and supersedes. A slow or
-        // timeout-bound in-flight ping never makes tap-tap-tap wait
-        // in a queue; the new tap starts immediately (fresh parallel
-        // connections if one is already running) and only the latest
-        // tap's result is shown (seq check below). Bounded: stale
-        // threads die at the 3s deadline.
-        val superseding = pingInFlight.getAndSet(true)
-        pingStartedAt = SystemClock.elapsedRealtime()
-        Log.d(ANG_PACKAGE, "mod9: tap superseding=$superseding")
+        // Mod10: back to the Mod8 speed check the user liked —
+        // warm keep-alive pool measurement only. Mod9 made a tap
+        // during a slow ping supersede with FRESH cold connections,
+        // which paid SOCKS+TCP setup again and gave worse ping
+        // numbers. Now a tap during an in-flight ping queues ONE
+        // immediate rerun on the warm pool (Mod8 behaviour); the
+        // UI still registers every tap instantly (Testing + count,
+        // no fade). A wedged ping older than the 6s lease may be
+        // superseded, still on the warm pool.
+        val now = SystemClock.elapsedRealtime()
+        if (pingInFlight.get() && now - pingStartedAt < 6000) {
+            pendingPing = true
+            Log.d(ANG_PACKAGE, "mod10: ping tap queued rerun (warm)")
+            return
+        }
+        pingInFlight.set(true)
+        pingStartedAt = now
+        Log.d(ANG_PACKAGE, "mod10: ping tap warm measure")
         val mySeq = pingSeq.incrementAndGet()
         val gen = generation.get()
         val guid = runningGuid
@@ -494,7 +503,7 @@ object V2RayServiceManager {
                     // (native or sidecar), Nekoray-style. No fresh
                     // TLS/QUIC handshake inflating the number.
                     val wall0 = SystemClock.elapsedRealtime()
-                    val r = if (superseding) RapidPing.measureFresh() else RapidPing.measure()
+                    val r = RapidPing.measure()
                     time = r.ms
                     if (time == -1L) errstr = r.error
                     Log.d(
@@ -539,7 +548,18 @@ object V2RayServiceManager {
                 }
                 MessageUtil.sendMsg2UI(service, AppConfig.MSG_MEASURE_DELAY_SUCCESS, result)
             } finally {
-                if (pingSeq.get() == mySeq) pingInFlight.set(false)
+                if (pingSeq.get() == mySeq) {
+                    pingInFlight.set(false)
+                    // Queued tap (Mod8 rerun): measure again right
+                    // away on the warm pool, unless we switched or
+                    // disconnected meanwhile (disconnect wins).
+                    if (pendingPing && generation.get() == gen &&
+                        state.get() == State.RUNNING
+                    ) {
+                        pendingPing = false
+                        measureV2rayDelay()
+                    }
+                }
             }
         }.apply { isDaemon = true; name = "mod-ping" }.start()
     }

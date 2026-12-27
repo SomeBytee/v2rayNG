@@ -117,7 +117,7 @@ object RapidPing {
         if (socksPort <= 0) return
         Thread {
             val t0 = SystemClock.elapsedRealtime()
-            val r = measureInternal(false)
+            val r = measureInternal()
             Log.d(
                 AppConfig.ANG_PACKAGE,
                 "mod8: prewarm ms=${r.ms} err=${r.error} ep=${r.endpoint} " +
@@ -148,20 +148,13 @@ object RapidPing {
 
     fun measure(): Result {
         lastActivity.set(SystemClock.elapsedRealtime())
-        return measureInternal(false)
+        return measureInternal()
     }
 
-    /**
-     * Mod9 superseding tap: fresh parallel connections that do not
-     * wait on the warm-pool locks held by a slow in-flight ping.
-     * Still plain HTTP (no TLS), so only SOCKS+TCP setup is paid.
-     */
-    fun measureFresh(): Result {
-        lastActivity.set(SystemClock.elapsedRealtime())
-        return measureInternal(true)
-    }
-
-    private fun measureInternal(fresh: Boolean): Result {
+    // Mod10: Mod9 measureFresh() (cold parallel connections for
+    // superseding taps) removed — it gave worse ping numbers than
+    // this warm-pool check, which is the one the user liked.
+    private fun measureInternal(): Result {
         val port = socksPort
         val list = warms
         if (port <= 0 || list.isEmpty()) {
@@ -173,11 +166,7 @@ object RapidPing {
         val done = AtomicInteger(0)
         list.forEach { pooled ->
             Thread {
-                val w = if (fresh) Warm(pooled.ep) else pooled
-                val r = attempt(w, myEpoch)
-                if (fresh) {
-                    try { w.socket?.close() } catch (e: Exception) { }
-                }
+                val r = attempt(pooled, myEpoch)
                 if (r.ms >= 0) {
                     winner.compareAndSet(null, r)
                 } else {

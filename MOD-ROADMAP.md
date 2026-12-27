@@ -300,3 +300,11 @@ so uninstall the previous CI build before installing a newer one.
   in the browser (GitHub resolves it to the newest non-draft,
   non-prerelease Mod release). The same link is a button in the
   updater dialogs.
+- Connected ping reverted to the Mod8 speed check: warm
+  keep-alive pool racing cp.cloudflare.com + gstatic, pre-warmed
+  on connect, tap during a ping queues one immediate warm rerun.
+  Mod9 superseding taps on fresh cold connections (worse ping
+  numbers) removed. Kept from Mod9: fade/flash effect removed
+  (instant show), every tap registers instantly with tap count,
+  and the group Real-delay best-of-3 fix (separate :ping path,
+  no core config change). Log: "mod10: ping tap ...".
