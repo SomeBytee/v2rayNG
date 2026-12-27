@@ -196,3 +196,5 @@ so uninstall the previous CI build before installing a newer one.
   Per-profile mux override (follow global/on/off) in profile form.
   Mux stays opt-in; it lowers handshake latency for many short
   connections and can hurt bulk downloads.
+  CI note: Actions re-enabled by maintainer 2026-12-27 after fork
+  usage limit paused workflows; this commit triggers the Mod6 build.
