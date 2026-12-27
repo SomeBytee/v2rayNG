@@ -17,13 +17,13 @@ class V2RayProxyOnlyService : Service(), ServiceControl {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        V2RayServiceManager.startV2rayPoint()
-        return START_STICKY
+        if (intent != null) V2RayServiceManager.startV2rayPoint()
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        V2RayServiceManager.onServiceDestroyed()
         super.onDestroy()
-        V2RayServiceManager.stopV2rayPoint()
     }
 
     override fun getService(): Service {
@@ -35,6 +35,10 @@ class V2RayProxyOnlyService : Service(), ServiceControl {
     }
 
     override fun stopService() {
+        V2RayServiceManager.requestStop()
+    }
+
+    override fun teardown() {
         stopSelf()
     }
 
