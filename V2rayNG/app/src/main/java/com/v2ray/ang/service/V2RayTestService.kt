@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class V2RayTestService : Service() {
     private val realTestScope by lazy {
-        CoroutineScope(Executors.newFixedThreadPool(4).asCoroutineDispatcher())
+        CoroutineScope(Executors.newFixedThreadPool(6).asCoroutineDispatcher())
     }
     private val batchGeneration = AtomicInteger(0)
     @Volatile private var cancelRequested = false
@@ -47,16 +47,24 @@ class V2RayTestService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.getIntExtra("key", 0)) {
             MSG_MEASURE_CONFIG -> {
-                val guid = intent.serializable<String>("content") ?: ""
-                val gen = batchGeneration.get()
+                // Content is "batchId|guid" (Mod9). A new batch must
+                // clear any earlier cancel flag: Mod6 sent CANCEL
+                // before every batch and cancelRequested was never
+                // reset, so every result was suppressed and group
+                // Real delay showed nothing. That was our bug.
+                val raw = intent.serializable<String>("content") ?: ""
+                val batch = raw.substringBefore("|").toIntOrNull() ?: 0
+                val guid = raw.substringAfter("|", raw)
+                cancelRequested = false
+                batchGeneration.set(batch)
                 realTestScope.launch {
-                    if (batchGeneration.get() != gen) return@launch
+                    if (batchGeneration.get() != batch || cancelRequested) return@launch
                     val result = startRealPing(guid)
-                    if (batchGeneration.get() == gen && !cancelRequested) {
+                    if (batchGeneration.get() == batch && !cancelRequested) {
                         MessageUtil.sendMsg2UI(
                             this@V2RayTestService,
                             MSG_MEASURE_CONFIG_SUCCESS,
-                            Pair(guid, result)
+                            Pair(raw, result)
                         )
                     }
                 }
@@ -81,13 +89,29 @@ class V2RayTestService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** Best-of-3: lowest successful ms; -1 if all three fail. */
     private fun startRealPing(guid: String): Long {
         val config = MmkvManager.decodeServerConfig(guid) ?: return -1L
-        return if (PluginUtil.isPluginProfile(config)) {
-            PluginUtil.realPingPlugin(this, config)
-        } else {
-            val cfg = V2rayConfigManager.getV2rayConfig(this, guid)
-            if (!cfg.status) -1L else SpeedtestUtil.realPing(cfg.content)
+        if (PluginUtil.isPluginProfile(config)) {
+            return PluginUtil.realPingPluginBestOf3(this, config).first
         }
+        val cfg = V2rayConfigManager.getV2rayConfig(this, guid)
+        if (!cfg.status) {
+            Log.d(ANG_PACKAGE, "mod9: ${config.configType} CONFIG_INVALID")
+            return -1L
+        }
+        var best = -1L
+        val attempts = mutableListOf<Long>()
+        repeat(3) {
+            val delay = SpeedtestUtil.realPing(cfg.content)
+            attempts.add(delay)
+            if (delay >= 0 && (best < 0 || delay < best)) best = delay
+        }
+        Log.d(
+            ANG_PACKAGE,
+            "mod9: ${config.configType} attempts=$attempts best=$best " +
+                "class=${if (best >= 0) "OK" else "TCP_FAIL"}"
+        )
+        return best
     }
 }

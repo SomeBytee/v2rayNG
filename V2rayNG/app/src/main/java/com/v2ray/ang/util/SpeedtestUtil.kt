@@ -37,9 +37,23 @@ object SpeedtestUtil {
         return time
     }
 
+    /**
+     * Mod9 batch endpoint: plain HTTP like Nekoray/Mod8 (no TLS
+     * handshake inflating ms), unless user set a custom delay URL.
+     */
+    fun batchDelayTestUrl(): String {
+        val custom = com.v2ray.ang.handler.MmkvManager
+            .decodeSettingsString(AppConfig.PREF_DELAY_TEST_URL)
+        return if (!custom.isNullOrBlank() && custom != AppConfig.DelayTestUrl) {
+            custom
+        } else {
+            "http://cp.cloudflare.com/"
+        }
+    }
+
     fun realPing(config: String): Long {
         return try {
-            Libv2ray.measureOutboundDelay(config, Utils.getDelayTestUrl())
+            Libv2ray.measureOutboundDelay(config, batchDelayTestUrl())
         } catch (e: Exception) {
             Log.d(AppConfig.ANG_PACKAGE, "realPing: $e")
             -1L
@@ -155,8 +169,8 @@ object SpeedtestUtil {
      * Returns (elapsedMs or -1, classification): OK, DNS_FAIL,
      * TCP_TIMEOUT, TCP_FAIL, TLS_FAIL, HTTP_STATUS, SOCKS_FAIL.
      */
-    fun testSocksConnection(port: Int, timeoutMs: Int = 6000): Pair<Long, String> {
-        val url = try { URL(Utils.getDelayTestUrl()) } catch (e: Exception) {
+    fun testSocksConnection(port: Int, timeoutMs: Int = 6000, urlOverride: String? = null): Pair<Long, String> {
+        val url = try { URL(urlOverride ?: Utils.getDelayTestUrl()) } catch (e: Exception) {
             return -1L to "CONFIG_INVALID"
         }
         val host = url.host

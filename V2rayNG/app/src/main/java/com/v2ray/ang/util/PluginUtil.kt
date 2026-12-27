@@ -121,63 +121,74 @@ object PluginUtil {
      * PORT_TIMEOUT / HANDSHAKE_TIMEOUT / DNS_FAIL / TCP_TIMEOUT /
      * TLS_FAIL / HTTP_STATUS_*.
      */
-    fun realPingPlugin(context: Context, config: ProfileItem?): Long {
-        Log.d(TAG, "realPingPlugin")
-        if (config == null || !isPluginProfile(config)) return -1L
+    /**
+     * Mod9: best-of-3 real delay. Sidecar started ONCE; all three
+     * attempts run through the same instance so attempts 2-3 are
+     * warm (handshake paid once, like Nekoray retries). Lowest
+     * successful ms wins; all-fail returns -1 + last class.
+     */
+    fun realPingPluginBestOf3(context: Context, config: ProfileItem?): Pair<Long, String> {
+        if (config == null || !isPluginProfile(config)) return -1L to "CONFIG_INVALID"
         val socksPort = Utils.findFreePort(listOf(0))
-        val (cmd, cfgFile) = genCmd(context, config, socksPort) ?: return -1L
+        val (cmd, cfgFile) = genCmd(context, config, socksPort)
+            ?: return -1L to "CONFIG_INVALID"
         val proc = ProcessService()
         proc.runProcess(context, cmd)
         try {
             val portDeadline = SystemClock.elapsedRealtime() +
                 if (config.configType == EConfigType.SLIPSTREAM) 5000 else 3000
+            var portReady = false
             while (SystemClock.elapsedRealtime() < portDeadline) {
                 if (!proc.isAlive() && proc.exitCode != null) {
-                    Log.d(TAG, "realPing ${config.configType} PROCESS_EXITED code=${proc.exitCode}")
+                    Log.d(TAG, "mod9: ${config.configType} PROCESS_EXITED code=${proc.exitCode}")
                     Log.d(TAG, proc.recentLog())
-                    return -1L
+                    return -1L to "PROCESS_EXITED"
                 }
                 try {
                     java.net.Socket().use {
                         it.connect(java.net.InetSocketAddress("127.0.0.1", socksPort), 200)
                     }
+                    portReady = true
                     break
                 } catch (e: Exception) {
                     Thread.sleep(10L)
                 }
             }
-            val isWg = config.configType == EConfigType.WIREGUARD ||
-                config.configType == EConfigType.AMNEZIAWG
-            val attempts = if (isWg) 3 else 1
-            val timeoutMs = when (config.configType) {
-                EConfigType.DNSTT, EConfigType.SLIPSTREAM -> 10000
-                else -> 6000
-            }
-            var lastClass = "PORT_TIMEOUT"
-            for (attempt in 1..attempts) {
+            if (!portReady) return -1L to "PORT_TIMEOUT"
+            val url = SpeedtestUtil.batchDelayTestUrl()
+            var best = -1L
+            var lastClass = "TCP_FAIL"
+            val attempts = mutableListOf<Long>()
+            for (attempt in 1..3) {
                 if (!proc.isAlive() && proc.exitCode != null) {
-                    Log.d(TAG, "realPing ${config.configType} PROCESS_EXITED code=${proc.exitCode}")
-                    Log.d(TAG, proc.recentLog())
-                    return -1L
+                    lastClass = "PROCESS_EXITED"
+                    attempts.add(-1L)
+                    break
                 }
-                val (delay, cls) = SpeedtestUtil.testSocksConnection(socksPort, timeoutMs)
+                // First attempt may pay cold handshake (WG retransmit
+                // cadence, DNSTT/Slipstream setup); later attempts warm.
+                val timeoutMs = when (config.configType) {
+                    EConfigType.DNSTT, EConfigType.SLIPSTREAM ->
+                        if (attempt == 1) 8000 else 5000
+                    EConfigType.WIREGUARD, EConfigType.AMNEZIAWG ->
+                        if (attempt == 1) 6000 else 3000
+                    else -> 4000
+                }
+                val (delay, cls) = SpeedtestUtil.testSocksConnection(socksPort, timeoutMs, url)
+                attempts.add(delay)
                 lastClass = cls
-                Log.d(TAG, "realPing ${config.configType} attempt=$attempt delay=$delay class=$cls")
-                if (delay >= 0) return delay
-                if (attempt < attempts) Thread.sleep(700L)
+                if (delay >= 0 && (best < 0 || delay < best)) best = delay
             }
-            if (isWg && (lastClass == "TCP_TIMEOUT" || lastClass == "TCP_FAIL")) {
-                // No traffic through tunnel after warmup attempts:
-                // most likely handshake never completed.
-                Log.d(TAG, "realPing ${config.configType} HANDSHAKE_TIMEOUT (last=$lastClass)")
-                Log.d(TAG, proc.recentLog())
-            }
-            return -1L
+            Log.d(TAG, "mod9: ${config.configType} attempts=$attempts best=$best class=$lastClass")
+            return best to if (best >= 0) "OK" else lastClass
         } finally {
             proc.stopProcess()
             cfgFile.delete()
         }
     }
+
+    fun realPingPlugin(context: Context, config: ProfileItem?): Long =
+        realPingPluginBestOf3(context, config).first
 
     // Kept for compatibility with older call sites.
     fun realPingHy2(context: Context, config: ProfileItem?): Long =

@@ -251,3 +251,22 @@ so uninstall the previous CI build before installing a newer one.
   treated as 32). Mux benefit is many-connection latency, not
   single ping/download; Vision/gRPC/H2 XUDP-only, XHTTP and
   non-VMess/VLESS skipped, as before.
+
+## Mod9 (2026-12-27)
+- Group "Real delay current group configuration" fixed. Root
+  cause (Mod6 regression, ours): testAllRealPing sent CANCEL
+  before every batch; the :ping process set cancelRequested=true
+  and never reset it, so every result was suppressed and nothing
+  showed next to configs. Now batches carry an id ("batch|guid"),
+  stale results dropped by id, cancel only on disconnect/cancel.
+- Best-of-3 per config: each config tested 3 times, lowest
+  successful ms shown next to it in the list (-1ms red if all
+  fail). Sidecars (Hy2/WG/AWG/SSH/DNSTT/Slipstream) start once
+  and all 3 attempts reuse the same instance (warm attempts
+  2-3); native profiles measure 3x. Plain-HTTP batch endpoint
+  http://cp.cloudflare.com/ like Nekoray/Mod8 unless a custom
+  delay-test URL is set. Items show "Testing..." live, results
+  land as each config finishes, 6 parallel in isolated :ping
+  process so the live connection is untouched. Sorting by test
+  results uses the stored best values. Log: "mod9: TYPE
+  attempts=[..] best=.. class=..".

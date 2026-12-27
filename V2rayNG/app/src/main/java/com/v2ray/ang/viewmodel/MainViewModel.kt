@@ -48,6 +48,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile private var pingGen = 0
     private var pingWatchdog: Job? = null
     @Volatile private var batchGeneration = 0
+    /** Guids currently being batch-tested; adapter shows Testing. */
+    val testingGuids: MutableSet<String> =
+        Collections.synchronizedSet(mutableSetOf<String>())
     /** User intent (FAB action source), not broadcast state. */
     @Volatile var desiredRunning = false
     private var lastStateSeq = -1L
@@ -186,6 +189,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun cancelAllTests() {
         batchGeneration++
+        testingGuids.clear()
+        updateListAction.value = -1
         pingGen++
         pingWatchdog?.cancel()
         pingInFlight = false
@@ -199,7 +204,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         tcpingTestScope.coroutineContext[Job]?.cancelChildren()
         SpeedtestUtil.closeAllTcpSockets()
         MmkvManager.clearAllTestDelayResults(serversCache.map { it.guid }.toList())
-        //updateListAction.value = -1 // update all
+        testingGuids.clear()
+        testingGuids.addAll(serversCache.map { it.guid })
+        updateListAction.value = -1
 
         val serversCopy = serversCache.toList() // Create a copy of the list
         for (item in serversCopy) {
@@ -212,6 +219,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         if (gen != batchGeneration) return@launch
                         launch(Dispatchers.Main) {
                             if (gen != batchGeneration) return@launch
+                            testingGuids.remove(item.guid)
                             MmkvManager.encodeServerTestDelayMillis(item.guid, testResult)
                             updateListAction.value = getPosition(item.guid)
                         }
@@ -222,15 +230,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun testAllRealPing() {
-        batchGeneration++
-        MessageUtil.sendMsg2TestService(getApplication(), AppConfig.MSG_MEASURE_CONFIG_CANCEL, "")
+        // Mod9: do NOT send CANCEL first. Mod6 did, and the :ping
+        // process kept cancelRequested=true forever, suppressing
+        // every result (group Real delay showed nothing). Stale
+        // batches are dropped by batch id instead.
+        val batch = ++batchGeneration
         MmkvManager.clearAllTestDelayResults(serversCache.map { it.guid }.toList())
+        testingGuids.clear()
+        testingGuids.addAll(serversCache.map { it.guid })
         updateListAction.value = -1 // update all
 
-        val serversCopy = serversCache.toList() // Create a copy of the list
-        viewModelScope.launch(Dispatchers.Default) { // without Dispatchers.Default viewModelScope will launch in main thread
+        val serversCopy = serversCache.toList()
+        viewModelScope.launch(Dispatchers.Default) {
             for (item in serversCopy) {
-                MessageUtil.sendMsg2TestService(getApplication(), AppConfig.MSG_MEASURE_CONFIG, item.guid)
+                MessageUtil.sendMsg2TestService(
+                    getApplication(), AppConfig.MSG_MEASURE_CONFIG, "$batch|${item.guid}"
+                )
             }
         }
     }
@@ -431,8 +446,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 AppConfig.MSG_MEASURE_CONFIG_SUCCESS -> {
                     val resultPair = intent?.serializable<Pair<String, Long>>("content") ?: return
-                    MmkvManager.encodeServerTestDelayMillis(resultPair.first, resultPair.second)
-                    updateListAction.value = getPosition(resultPair.first)
+                    val batch = resultPair.first.substringBefore("|").toIntOrNull()
+                    val guid = resultPair.first.substringAfter("|", resultPair.first)
+                    if (batch != null && batch != batchGeneration) return
+                    testingGuids.remove(guid)
+                    MmkvManager.encodeServerTestDelayMillis(guid, resultPair.second)
+                    updateListAction.value = getPosition(guid)
                 }
             }
         }
