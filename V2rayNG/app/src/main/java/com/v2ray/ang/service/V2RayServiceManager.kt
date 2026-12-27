@@ -1,6 +1,5 @@
 package com.v2ray.ang.service
 
-import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -11,6 +10,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
 import android.os.Build
+import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
@@ -41,14 +42,49 @@ import libv2ray.Libv2ray
 import libv2ray.V2RayPoint
 import libv2ray.V2RayVPNServiceSupportsSet
 import java.lang.ref.SoftReference
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.min
 
+/**
+ * Mod6 connection controller.
+ *
+ * All start/stop/switch/restart operations are serialized on one
+ * dedicated control thread with a generation counter. Stop is
+ * bounded: if the native core does not stop within
+ * [STOP_TIMEOUT_MS], the daemon process is killed (the UI lives in
+ * another process and survives), so disconnect can never wedge the
+ * app into needing Android Settings force-stop. Ping is
+ * single-flight on its own thread and can never starve stop.
+ */
 object V2RayServiceManager {
     private const val NOTIFICATION_ID = 1
     private const val NOTIFICATION_PENDING_INTENT_CONTENT = 0
     private const val NOTIFICATION_PENDING_INTENT_STOP_V2RAY = 1
     private const val NOTIFICATION_PENDING_INTENT_RESTART_V2RAY = 2
     private const val NOTIFICATION_ICON_THRESHOLD = 3000
+    private const val STOP_TIMEOUT_MS = 3000L
+    private const val START_STUCK_MS = 8000L
+
+    enum class State { STOPPED, STARTING, RUNNING, STOPPING }
+
+    private val state = AtomicReference(State.STOPPED)
+    private val generation = AtomicLong(0)
+    @Volatile private var runningGuid: String? = null
+    @Volatile private var setupFailed = false
+    @Volatile private var receiverRegistered = false
+    @Volatile private var lastService: Service? = null
+    @Volatile private var stopRequestedAt = 0L
+
+    private val controlExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "mod-control").apply { isDaemon = true }
+    }
+    private val pingExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "mod-ping").apply { isDaemon = true }
+    }
+    private val pingInFlight = AtomicBoolean(false)
 
     val v2rayPoint: V2RayPoint = Libv2ray.newV2RayPoint(V2RayCallback(), Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1)
     private val mMsgReceive = ReceiveMessageHandler()
@@ -56,8 +92,14 @@ object V2RayServiceManager {
     var serviceControl: SoftReference<ServiceControl>? = null
         set(value) {
             field = value
-            Seq.setContext(value?.get()?.getService()?.applicationContext)
-            Libv2ray.initV2Env(Utils.userAssetPath(value?.get()?.getService()), Utils.getDeviceIdForXUDPBaseKey())
+            val svc = value?.get()?.getService() ?: return
+            if (lastService !== svc) {
+                lastService = svc
+                receiverRegistered = false
+            }
+            Seq.setContext(svc.applicationContext)
+            Libv2ray.initV2Env(Utils.userAssetPath(svc), Utils.getDeviceIdForXUDPBaseKey())
+            registerReceiver(svc)
         }
     var currentConfig: ProfileItem? = null
 
@@ -66,17 +108,35 @@ object V2RayServiceManager {
     private var speedNotificationJob: Job? = null
     private var mNotificationManager: NotificationManager? = null
 
+    fun isRunningOrStarting(): Boolean =
+        state.get() == State.RUNNING || state.get() == State.STARTING
+
+    private fun stage(msg: String, t0: Long = 0L) {
+        val extra = if (t0 > 0) " +${SystemClock.elapsedRealtime() - t0}ms" else ""
+        Log.d(ANG_PACKAGE, "mod6: $msg gen=${generation.get()} state=${state.get()}$extra")
+    }
+
+    private fun registerReceiver(service: Service) {
+        if (receiverRegistered) return
+        try {
+            val mFilter = IntentFilter(AppConfig.BROADCAST_ACTION_SERVICE)
+            mFilter.addAction(Intent.ACTION_SCREEN_ON)
+            mFilter.addAction(Intent.ACTION_SCREEN_OFF)
+            mFilter.addAction(Intent.ACTION_USER_PRESENT)
+            ContextCompat.registerReceiver(service, mMsgReceive, mFilter, Utils.receiverFlags())
+            receiverRegistered = true
+        } catch (e: Exception) {
+            Log.d(ANG_PACKAGE, e.toString())
+        }
+    }
+
     fun startV2Ray(context: Context) {
-        if (v2rayPoint.isRunning) return
         val guid = MmkvManager.getSelectServer() ?: return
         val config = MmkvManager.decodeServerConfig(guid) ?: return
         if (config.configType != EConfigType.CUSTOM
             && !Utils.isValidUrl(config.server)
             && !Utils.isIpAddress(config.server)
         ) return
-//        val result = V2rayConfigUtil.getV2rayConfig(context, guid)
-//        if (!result.status) return
-
         if (MmkvManager.decodeSettingsBool(AppConfig.PREF_PROXY_SHARING) == true) {
             context.toast(R.string.toast_warning_pref_proxysharing_short)
         } else {
@@ -96,10 +156,9 @@ object V2RayServiceManager {
 
     private class V2RayCallback : V2RayVPNServiceSupportsSet {
         override fun shutdown(): Long {
-            val serviceControl = serviceControl?.get() ?: return -1
             // called by go
             return try {
-                serviceControl.stopService()
+                requestStop()
                 0
             } catch (e: Exception) {
                 Log.d(ANG_PACKAGE, e.toString())
@@ -107,103 +166,204 @@ object V2RayServiceManager {
             }
         }
 
-        override fun prepare(): Long {
-            return 0
-        }
+        override fun prepare(): Long = 0
 
         override fun protect(l: Long): Boolean {
             val serviceControl = serviceControl?.get() ?: return true
             return serviceControl.vpnProtect(l.toInt())
         }
 
-        override fun onEmitStatus(l: Long, s: String?): Long {
-            return 0
-        }
+        override fun onEmitStatus(l: Long, s: String?): Long = 0
 
         override fun setup(s: String): Long {
             val serviceControl = serviceControl?.get() ?: return -1
             return try {
                 serviceControl.startService()
+                if (setupFailed) return -1
                 lastQueryTime = System.currentTimeMillis()
-                startSpeedNotification()
                 0
             } catch (e: Exception) {
                 Log.d(ANG_PACKAGE, e.toString())
+                setupFailed = true
                 -1
             }
         }
     }
 
-    /**
-     * Refer to the official documentation for [registerReceiver](https://developer.android.com/reference/androidx/core/content/ContextCompat#registerReceiver(android.content.Context,android.content.BroadcastReceiver,android.content.IntentFilter,int):
-     * `registerReceiver(Context, BroadcastReceiver, IntentFilter, int)`.
-     */
+    fun notifySetupFailed() {
+        setupFailed = true
+    }
 
+    /** Enqueue a start (or switch if another profile is running). */
     fun startV2rayPoint() {
+        controlExecutor.execute {
+            try {
+                handleStart()
+            } catch (e: Exception) {
+                Log.d(ANG_PACKAGE, "mod6: handleStart error $e")
+            }
+        }
+    }
+
+    /** Enqueue a guaranteed, bounded stop. Disconnect always wins. */
+    fun requestStop() {
+        stopRequestedAt = SystemClock.elapsedRealtime()
+        // Watchdog: if a start is wedged in native code and stop
+        // cannot even be processed, kill the daemon process.
+        Thread {
+            Thread.sleep(START_STUCK_MS)
+            if (state.get() == State.STARTING &&
+                SystemClock.elapsedRealtime() - stopRequestedAt >= START_STUCK_MS
+            ) {
+                Log.d(ANG_PACKAGE, "mod6: WATCHDOG start wedged, killing daemon")
+                Process.killProcess(Process.myPid())
+            }
+        }.apply { isDaemon = true }.start()
+        controlExecutor.execute {
+            try {
+                handleStop()
+            } catch (e: Exception) {
+                Log.d(ANG_PACKAGE, "mod6: handleStop error $e")
+            }
+        }
+    }
+
+    fun stopV2rayPoint() = requestStop()
+
+    /** Atomic restart/switch: stop then start latest selected, serialized. */
+    fun requestRestart() {
+        controlExecutor.execute {
+            try {
+                if (state.get() != State.STOPPED) handleStopLocked()
+                handleStart()
+            } catch (e: Exception) {
+                Log.d(ANG_PACKAGE, "mod6: restart error $e")
+            }
+        }
+    }
+
+    fun onServiceDestroyed() {
+        if (state.get() != State.STOPPED) requestStop()
+    }
+
+    private fun handleStart() {
         val service = serviceControl?.get()?.getService() ?: return
         val guid = MmkvManager.getSelectServer() ?: return
+        if (state.get() == State.RUNNING && runningGuid == guid && v2rayPoint.isRunning) {
+            stage("start ignored, already running $guid")
+            return
+        }
+        if (state.get() != State.STOPPED) {
+            // Switch: tear the old one down first, on this thread.
+            handleStopLocked()
+        }
         val config = MmkvManager.decodeServerConfig(guid) ?: return
-        if (v2rayPoint.isRunning) {
-            return
-        }
+        val gen = generation.incrementAndGet()
+        val t0 = SystemClock.elapsedRealtime()
+        state.set(State.STARTING)
+        setupFailed = false
+        stage("start begin ${config.remarks}", t0)
+
         val result = V2rayConfigManager.getV2rayConfig(service, guid)
-        if (!result.status)
+        if (!result.status) {
+            state.set(State.STOPPED)
+            MessageUtil.sendMsg2UI(service, AppConfig.MSG_STATE_START_FAILURE, "")
+            serviceControl?.get()?.teardown()
             return
-
-        try {
-            val mFilter = IntentFilter(AppConfig.BROADCAST_ACTION_SERVICE)
-            mFilter.addAction(Intent.ACTION_SCREEN_ON)
-            mFilter.addAction(Intent.ACTION_SCREEN_OFF)
-            mFilter.addAction(Intent.ACTION_USER_PRESENT)
-            ContextCompat.registerReceiver(service, mMsgReceive, mFilter, Utils.receiverFlags())
-        } catch (e: Exception) {
-            Log.d(ANG_PACKAGE, e.toString())
         }
-
+        stage("config generated", t0)
+        registerReceiver(service)
         v2rayPoint.configureFileContent = result.content
         v2rayPoint.domainName = result.domainPort
         currentConfig = config
+        runningGuid = guid
+
+        // Foreground notification immediately (Android 12+ FGS deadline),
+        // before any native work.
+        showNotification()
+        // Sidecar first so its SOCKS port exists before TUN traffic.
+        PluginUtil.runPlugin(service, config, result.domainPort)
+        stage("sidecar spawned", t0)
 
         try {
             v2rayPoint.runLoop(MmkvManager.decodeSettingsBool(AppConfig.PREF_PREFER_IPV6))
         } catch (e: Exception) {
             Log.d(ANG_PACKAGE, e.toString())
         }
+        stage("runLoop returned running=${v2rayPoint.isRunning} setupFailed=$setupFailed", t0)
 
-        if (v2rayPoint.isRunning) {
-            // Spawn sidecar first so its SOCKS port exists before apps
-            // start sending traffic into the TUN.
-            PluginUtil.runPlugin(service, config, result.domainPort)
+        if (v2rayPoint.isRunning && !setupFailed && generation.get() == gen) {
+            state.set(State.RUNNING)
             MessageUtil.sendMsg2UI(service, AppConfig.MSG_STATE_START_SUCCESS, "")
             showNotification()
+            startSpeedNotification()
+            stage("connected", t0)
         } else {
+            if (v2rayPoint.isRunning) stopLoopBounded()
+            PluginUtil.stopPlugin()
+            state.set(State.STOPPED)
+            runningGuid = null
             MessageUtil.sendMsg2UI(service, AppConfig.MSG_STATE_START_FAILURE, "")
             cancelNotification()
+            serviceControl?.get()?.teardown()
+            stage("start failed", t0)
         }
     }
 
-    fun stopV2rayPoint() {
-        val service = serviceControl?.get()?.getService() ?: return
+    private fun handleStop() {
+        if (state.get() == State.STOPPED && !v2rayPoint.isRunning) {
+            // Still tell UI + make sure service is gone.
+            serviceControl?.get()?.getService()?.let {
+                MessageUtil.sendMsg2UI(it, AppConfig.MSG_STATE_STOP_SUCCESS, "")
+            }
+            serviceControl?.get()?.teardown()
+            return
+        }
+        handleStopLocked()
+    }
 
-        if (v2rayPoint.isRunning) {
-            CoroutineScope(Dispatchers.IO).launch {
-                try {
-                    v2rayPoint.stopLoop()
-                } catch (e: Exception) {
-                    Log.d(ANG_PACKAGE, e.toString())
-                }
+    /** Runs only on the control thread. Bounded and idempotent. */
+    private fun handleStopLocked() {
+        val service = serviceControl?.get()?.getService()
+        val t0 = SystemClock.elapsedRealtime()
+        generation.incrementAndGet() // invalidate ping/results
+        state.set(State.STOPPING)
+        stage("stop begin", t0)
+        stopSpeedNotification()
+        PluginUtil.stopPlugin()
+        stage("sidecar stopped", t0)
+        val stopped = stopLoopBounded()
+        stage("core stopped=$stopped", t0)
+        state.set(State.STOPPED)
+        runningGuid = null
+        currentConfig = null
+        if (service != null) {
+            MessageUtil.sendMsg2UI(service, AppConfig.MSG_STATE_STOP_SUCCESS, "")
+        }
+        cancelNotification()
+        serviceControl?.get()?.teardown()
+        stage("stopped", t0)
+        if (!stopped) {
+            // Native core wedged: daemon process kill is the
+            // guaranteed disconnect. UI process survives.
+            Log.d(ANG_PACKAGE, "mod6: WATCHDOG stopLoop timeout, killing daemon")
+            Process.killProcess(Process.myPid())
+        }
+    }
+
+    private fun stopLoopBounded(): Boolean {
+        if (!v2rayPoint.isRunning) return true
+        val t = Thread {
+            try {
+                v2rayPoint.stopLoop()
+            } catch (e: Exception) {
+                Log.d(ANG_PACKAGE, e.toString())
             }
         }
-
-        MessageUtil.sendMsg2UI(service, AppConfig.MSG_STATE_STOP_SUCCESS, "")
-        cancelNotification()
-
-        try {
-            service.unregisterReceiver(mMsgReceive)
-        } catch (e: Exception) {
-            Log.d(ANG_PACKAGE, e.toString())
-        }
-        PluginUtil.stopPlugin()
+        t.isDaemon = true
+        t.start()
+        t.join(STOP_TIMEOUT_MS)
+        return !t.isAlive
     }
 
     private class ReceiveMessageHandler : BroadcastReceiver() {
@@ -211,83 +371,70 @@ object V2RayServiceManager {
             val serviceControl = serviceControl?.get() ?: return
             when (intent?.getIntExtra("key", 0)) {
                 AppConfig.MSG_REGISTER_CLIENT -> {
-                    if (v2rayPoint.isRunning) {
-                        MessageUtil.sendMsg2UI(serviceControl.getService(), AppConfig.MSG_STATE_RUNNING, "")
+                    val key = if (isRunningOrStarting()) {
+                        AppConfig.MSG_STATE_RUNNING
                     } else {
-                        MessageUtil.sendMsg2UI(serviceControl.getService(), AppConfig.MSG_STATE_NOT_RUNNING, "")
+                        AppConfig.MSG_STATE_NOT_RUNNING
                     }
+                    MessageUtil.sendMsg2UI(serviceControl.getService(), key, "")
                 }
-
-                AppConfig.MSG_UNREGISTER_CLIENT -> {
-                    // nothing to do
-                }
-
-                AppConfig.MSG_STATE_START -> {
-                    // nothing to do
-                }
-
                 AppConfig.MSG_STATE_STOP -> {
-                    Log.d(ANG_PACKAGE, "Stop Service")
-                    serviceControl.stopService()
+                    Log.d(ANG_PACKAGE, "mod6: stop requested")
+                    requestStop()
                 }
-
                 AppConfig.MSG_STATE_RESTART -> {
-                    Log.d(ANG_PACKAGE, "Restart Service")
-                    serviceControl.stopService()
-                    var waited = 0
-                    while (v2rayPoint.isRunning && waited < 2000) {
-                        Thread.sleep(10L); waited += 10
-                    }
-                    startV2Ray(serviceControl.getService())
+                    Log.d(ANG_PACKAGE, "mod6: restart/switch requested")
+                    requestRestart()
                 }
-
-                AppConfig.MSG_MEASURE_DELAY -> {
-                    measureV2rayDelay()
-                }
+                AppConfig.MSG_MEASURE_DELAY -> measureV2rayDelay()
             }
-
             when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF -> {
-                    Log.d(ANG_PACKAGE, "SCREEN_OFF, stop querying stats")
-                    stopSpeedNotification()
-                }
-
-                Intent.ACTION_SCREEN_ON -> {
-                    Log.d(ANG_PACKAGE, "SCREEN_ON, start querying stats")
-                    startSpeedNotification()
-                }
+                Intent.ACTION_SCREEN_OFF -> stopSpeedNotification()
+                Intent.ACTION_SCREEN_ON -> startSpeedNotification()
             }
         }
     }
 
     private fun measureV2rayDelay() {
-        CoroutineScope(Dispatchers.IO).launch {
-            val service = serviceControl?.get()?.getService() ?: return@launch
-            var time = -1L
-            var errstr = ""
-            if (v2rayPoint.isRunning) {
-                try {
-                    time = v2rayPoint.measureDelay(Utils.getDelayTestUrl())
-                } catch (e: Exception) {
-                    Log.d(ANG_PACKAGE, "measureV2rayDelay: $e")
-                    errstr = e.message?.substringAfter("\":") ?: "empty message"
-                }
-                if (time == -1L) {
+        if (state.get() != State.RUNNING) return
+        if (!pingInFlight.compareAndSet(false, true)) {
+            stage("ping ignored, already in flight")
+            return
+        }
+        val gen = generation.get()
+        val guid = runningGuid
+        pingExecutor.execute {
+            try {
+                val service = serviceControl?.get()?.getService() ?: return@execute
+                var time = -1L
+                var errstr = ""
+                if (state.get() == State.RUNNING && v2rayPoint.isRunning) {
                     try {
-                        time = v2rayPoint.measureDelay(Utils.getDelayTestUrl(true))
+                        time = v2rayPoint.measureDelay(Utils.getDelayTestUrl())
                     } catch (e: Exception) {
-                        Log.d(ANG_PACKAGE, "measureV2rayDelay: $e")
                         errstr = e.message?.substringAfter("\":") ?: "empty message"
                     }
+                    if (time == -1L && generation.get() == gen && state.get() == State.RUNNING) {
+                        try {
+                            time = v2rayPoint.measureDelay(Utils.getDelayTestUrl(true))
+                        } catch (e: Exception) {
+                            errstr = e.message?.substringAfter("\":") ?: "empty message"
+                        }
+                    }
                 }
+                if (generation.get() != gen || runningGuid != guid) {
+                    stage("ping result dropped (stale)")
+                    return@execute
+                }
+                val result = if (time == -1L) {
+                    service.getString(R.string.connection_test_error, errstr)
+                } else {
+                    service.getString(R.string.connection_test_available, time)
+                }
+                MessageUtil.sendMsg2UI(service, AppConfig.MSG_MEASURE_DELAY_SUCCESS, result)
+            } finally {
+                pingInFlight.set(false)
             }
-            val result = if (time == -1L) {
-                service.getString(R.string.connection_test_error, errstr)
-            } else {
-                service.getString(R.string.connection_test_available, time)
-            }
-
-            MessageUtil.sendMsg2UI(service, AppConfig.MSG_MEASURE_DELAY_SUCCESS, result)
         }
     }
 
@@ -298,29 +445,22 @@ object V2RayServiceManager {
         } else {
             PendingIntent.FLAG_UPDATE_CURRENT
         }
-
         val startMainIntent = Intent(service, MainActivity::class.java)
         val contentPendingIntent = PendingIntent.getActivity(service, NOTIFICATION_PENDING_INTENT_CONTENT, startMainIntent, flags)
-
         val stopV2RayIntent = Intent(AppConfig.BROADCAST_ACTION_SERVICE)
         stopV2RayIntent.`package` = ANG_PACKAGE
         stopV2RayIntent.putExtra("key", AppConfig.MSG_STATE_STOP)
         val stopV2RayPendingIntent = PendingIntent.getBroadcast(service, NOTIFICATION_PENDING_INTENT_STOP_V2RAY, stopV2RayIntent, flags)
-
         val restartV2RayIntent = Intent(AppConfig.BROADCAST_ACTION_SERVICE)
         restartV2RayIntent.`package` = ANG_PACKAGE
         restartV2RayIntent.putExtra("key", AppConfig.MSG_STATE_RESTART)
         val restartV2RayPendingIntent = PendingIntent.getBroadcast(service, NOTIFICATION_PENDING_INTENT_RESTART_V2RAY, restartV2RayIntent, flags)
-
         val channelId =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 createNotificationChannel()
             } else {
-                // If earlier version channel ID is not used
-                // https://developer.android.com/reference/android/support/v4/app/NotificationCompat.Builder.html#NotificationCompat.Builder(android.content.Context)
                 ""
             }
-
         mBuilder = NotificationCompat.Builder(service, channelId)
             .setSmallIcon(R.drawable.ic_stat_name)
             .setContentTitle(currentConfig?.remarks)
@@ -339,11 +479,11 @@ object V2RayServiceManager {
                 service.getString(R.string.title_service_restart),
                 restartV2RayPendingIntent
             )
-        //.build()
-
-        //mBuilder?.setDefaults(NotificationCompat.FLAG_ONLY_ALERT_ONCE)  //取消震动,铃声其他都不好使
-
-        service.startForeground(NOTIFICATION_ID, mBuilder?.build())
+        try {
+            service.startForeground(NOTIFICATION_ID, mBuilder?.build())
+        } catch (e: Exception) {
+            Log.d(ANG_PACKAGE, "mod6: startForeground $e")
+        }
     }
 
     @RequiresApi(Build.VERSION_CODES.O)
@@ -363,12 +503,16 @@ object V2RayServiceManager {
 
     fun cancelNotification() {
         val service = serviceControl?.get()?.getService() ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
-        } else {
-            service.stopForeground(true)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                service.stopForeground(true)
+            }
+        } catch (e: Exception) {
+            Log.d(ANG_PACKAGE, e.toString())
         }
-
         mBuilder = null
         speedNotificationJob?.cancel()
         speedNotificationJob = null
@@ -384,7 +528,7 @@ object V2RayServiceManager {
                 mBuilder?.setSmallIcon(R.drawable.ic_stat_direct)
             }
             mBuilder?.setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
-            mBuilder?.setContentText(contentText) // Emui4.1 need content text even if style is set as BigTextStyle
+            mBuilder?.setContentText(contentText)
             getNotificationManager()?.notify(NOTIFICATION_ID, mBuilder?.build())
         }
     }
@@ -398,45 +542,43 @@ object V2RayServiceManager {
     }
 
     private fun startSpeedNotification() {
-        if (speedNotificationJob == null &&
-            v2rayPoint.isRunning &&
-            MmkvManager.decodeSettingsBool(AppConfig.PREF_SPEED_ENABLED) == true
-        ) {
-            var lastZeroSpeed = false
-            val outboundTags = currentConfig?.getAllOutboundTags()
-            outboundTags?.remove(TAG_DIRECT)
-
-            speedNotificationJob = CoroutineScope(Dispatchers.IO).launch {
-                while (isActive) {
-                    val queryTime = System.currentTimeMillis()
-                    val sinceLastQueryInSeconds = (queryTime - lastQueryTime) / 1000.0
-                    var proxyTotal = 0L
-                    val text = StringBuilder()
-                    outboundTags?.forEach {
-                        val up = v2rayPoint.queryStats(it, AppConfig.UPLINK)
-                        val down = v2rayPoint.queryStats(it, AppConfig.DOWNLINK)
-                        if (up + down > 0) {
-                            appendSpeedString(text, it, up / sinceLastQueryInSeconds, down / sinceLastQueryInSeconds)
-                            proxyTotal += up + down
-                        }
+        if (speedNotificationJob?.isActive == true) return
+        if (state.get() != State.RUNNING) return
+        if (MmkvManager.decodeSettingsBool(AppConfig.PREF_SPEED_ENABLED) != true) return
+        var lastZeroSpeed = false
+        val outboundTags = currentConfig?.getAllOutboundTags()
+        outboundTags?.remove(TAG_DIRECT)
+        val gen = generation.get()
+        speedNotificationJob = CoroutineScope(Dispatchers.IO).launch {
+            while (isActive && generation.get() == gen && state.get() == State.RUNNING) {
+                val queryTime = System.currentTimeMillis()
+                val sinceLastQueryInSeconds = ((queryTime - lastQueryTime) / 1000.0).coerceAtLeast(0.1)
+                var proxyTotal = 0L
+                val text = StringBuilder()
+                outboundTags?.forEach {
+                    val up = v2rayPoint.queryStats(it, AppConfig.UPLINK)
+                    val down = v2rayPoint.queryStats(it, AppConfig.DOWNLINK)
+                    if (up + down > 0) {
+                        appendSpeedString(text, it, up / sinceLastQueryInSeconds, down / sinceLastQueryInSeconds)
+                        proxyTotal += up + down
                     }
-                    val directUplink = v2rayPoint.queryStats(TAG_DIRECT, AppConfig.UPLINK)
-                    val directDownlink = v2rayPoint.queryStats(TAG_DIRECT, AppConfig.DOWNLINK)
-                    val zeroSpeed = proxyTotal == 0L && directUplink == 0L && directDownlink == 0L
-                    if (!zeroSpeed || !lastZeroSpeed) {
-                        if (proxyTotal == 0L) {
-                            appendSpeedString(text, outboundTags?.firstOrNull(), 0.0, 0.0)
-                        }
-                        appendSpeedString(
-                            text, TAG_DIRECT, directUplink / sinceLastQueryInSeconds,
-                            directDownlink / sinceLastQueryInSeconds
-                        )
-                        updateNotification(text.toString(), proxyTotal, directDownlink + directUplink)
-                    }
-                    lastZeroSpeed = zeroSpeed
-                    lastQueryTime = queryTime
-                    delay(3000)
                 }
+                val directUplink = v2rayPoint.queryStats(TAG_DIRECT, AppConfig.UPLINK)
+                val directDownlink = v2rayPoint.queryStats(TAG_DIRECT, AppConfig.DOWNLINK)
+                val zeroSpeed = proxyTotal == 0L && directUplink == 0L && directDownlink == 0L
+                if (!zeroSpeed || !lastZeroSpeed) {
+                    if (proxyTotal == 0L) {
+                        appendSpeedString(text, outboundTags?.firstOrNull(), 0.0, 0.0)
+                    }
+                    appendSpeedString(
+                        text, TAG_DIRECT, directUplink / sinceLastQueryInSeconds,
+                        directDownlink / sinceLastQueryInSeconds
+                    )
+                    updateNotification(text.toString(), proxyTotal, directDownlink + directUplink)
+                }
+                lastZeroSpeed = zeroSpeed
+                lastQueryTime = queryTime
+                delay(3000)
             }
         }
     }
@@ -453,7 +595,7 @@ object V2RayServiceManager {
 
     private fun stopSpeedNotification() {
         speedNotificationJob?.let {
-            it.cancel() 
+            it.cancel()
             speedNotificationJob = null
             updateNotification(currentConfig?.remarks, 0, 0)
         }
