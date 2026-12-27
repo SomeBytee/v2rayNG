@@ -182,7 +182,7 @@ object V2rayConfigManager {
         }
 
         val outbound = getProxyOutbound(config) ?: return null
-        val ret = updateOutboundWithGlobalSettings(outbound)
+        val ret = updateOutboundWithGlobalSettings(outbound, config)
         if (!ret) return null
 
         if (v2rayConfig.outbounds.isNotEmpty()) {
@@ -406,7 +406,12 @@ object V2rayConfigManager {
             // DNS dns对象
             v2rayConfig.dns = V2rayConfig.DnsBean(
                 servers = servers,
-                hosts = hosts
+                hosts = hosts,
+                queryStrategy = if (MmkvManager.decodeSettingsBool(AppConfig.PREF_PREFER_IPV6) == true) {
+                    "UseIP"
+                } else {
+                    "UseIPv4"
+                }
             )
 
             // DNS routing
@@ -427,29 +432,47 @@ object V2rayConfigManager {
         return true
     }
 
-    private fun updateOutboundWithGlobalSettings(outbound: V2rayConfig.OutboundBean): Boolean {
+    private fun updateOutboundWithGlobalSettings(outbound: V2rayConfig.OutboundBean, config: ProfileItem? = null): Boolean {
         try {
+            // Mod6 mux (Xray mux.cool, client-only): tuned defaults
+            // concurrency 8 / xudpConcurrency 16 / QUIC reject, hard
+            // clamping so a cleared/invalid field can never break
+            // config generation, and guardrails where mux hurts:
+            // Vision flow and HTTP/2 transports (gRPC/H2) get TCP
+            // mux off (XUDP kept), XHTTP fully off (own XMUX),
+            // non-VMess/VLESS protocols off (Xray limitation).
             var muxEnabled = MmkvManager.decodeSettingsBool(AppConfig.PREF_MUX_ENABLED, false)
+            when (config?.muxState) {
+                1 -> muxEnabled = true
+                2 -> muxEnabled = false
+            }
             val protocol = outbound.protocol
-            if (protocol.equals(EConfigType.SHADOWSOCKS.name, true)
-                || protocol.equals(EConfigType.SOCKS.name, true)
-                || protocol.equals(EConfigType.HTTP.name, true)
-                || protocol.equals(EConfigType.TROJAN.name, true)
-                || protocol.equals(EConfigType.WIREGUARD.name, true)
-                || protocol.equals(EConfigType.HYSTERIA2.name, true)
-            ) {
-                muxEnabled = false
-            } else if (outbound.streamSettings?.network == NetworkType.XHTTP.type) {
+            val network = outbound.streamSettings?.network
+            val muxEligible = protocol.equals(EConfigType.VMESS.name, true) ||
+                protocol.equals(EConfigType.VLESS.name, true)
+            if (!muxEligible || network == NetworkType.XHTTP.type) {
                 muxEnabled = false
             }
-
             if (muxEnabled == true) {
-                outbound.mux?.enabled = true
-                outbound.mux?.concurrency = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_CONCURRENCY, "8").orEmpty().toInt()
-                outbound.mux?.xudpConcurrency = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_XUDP_CONCURRENCY, "16").orEmpty().toInt()
-                outbound.mux?.xudpProxyUDP443 = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_XUDP_QUIC,"reject")
-                if (protocol.equals(EConfigType.VLESS.name, true) && outbound.settings?.vnext?.first()?.users?.first()?.flow?.isNotEmpty() == true) {
-                    outbound.mux?.concurrency = -1
+                var concurrency = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_CONCURRENCY, "8")
+                    ?.trim()?.toIntOrNull()?.coerceIn(-1, 1024) ?: 8
+                val xudpConcurrency = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_XUDP_CONCURRENCY, "16")
+                    ?.trim()?.toIntOrNull()?.coerceIn(-1, 1024) ?: 16
+                val hasFlow = outbound.settings?.vnext?.firstOrNull()?.users?.firstOrNull()?.flow?.isNotEmpty() == true
+                if (hasFlow || network == NetworkType.GRPC.type ||
+                    network == NetworkType.H2.type || network == NetworkType.HTTP.type
+                ) {
+                    concurrency = -1
+                }
+                if (concurrency == -1 && xudpConcurrency == -1) {
+                    outbound.mux = null
+                } else {
+                    outbound.mux?.enabled = true
+                    outbound.mux?.concurrency = concurrency
+                    outbound.mux?.xudpConcurrency = xudpConcurrency
+                    val quic = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_XUDP_QUIC, "reject")
+                    outbound.mux?.xudpProxyUDP443 =
+                        if (quic in listOf("reject", "allow", "skip")) quic else "reject"
                 }
             } else {
                 outbound.mux?.enabled = false
@@ -594,7 +617,7 @@ object V2rayConfigManager {
             if (prevNode != null) {
                 val prevOutbound = getProxyOutbound(prevNode)
                 if (prevOutbound != null) {
-                    updateOutboundWithGlobalSettings(prevOutbound)
+                    updateOutboundWithGlobalSettings(prevOutbound, prevNode)
                     prevOutbound.tag = TAG_PROXY + "2"
                     v2rayConfig.outbounds.add(prevOutbound)
                     outbound.streamSettings?.sockopt =
@@ -610,7 +633,7 @@ object V2rayConfigManager {
             if (nextNode != null) {
                 val nextOutbound = getProxyOutbound(nextNode)
                 if (nextOutbound != null) {
-                    updateOutboundWithGlobalSettings(nextOutbound)
+                    updateOutboundWithGlobalSettings(nextOutbound, nextNode)
                     nextOutbound.tag = TAG_PROXY
                     v2rayConfig.outbounds.add(0, nextOutbound)
                     outbound.tag = TAG_PROXY + "1"
