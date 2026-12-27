@@ -149,7 +149,7 @@
 
     <string name="title_mux_settings">Mux Settings</string>
     <string name="title_pref_mux_enabled">Enable Mux</string>
-    <string name="summary_pref_mux_enabled">Reuses one connection for many short requests (VMess/VLESS TCP/WS only): pages/apps feel faster, single ping/download unchanged. Concurrency 32. Auto TCP-off for Vision/gRPC/H2, off for XHTTP/Trojan/SS/WG/Hy2. Log line 'mod8: mux' shows active/skipped per connect.</string>
+    <string name="summary_pref_mux_enabled">Reuses one connection for many short requests (VMess/VLESS TCP/WS only): pages/apps feel faster, single ping/download unchanged. Concurrency 32. Auto TCP-off for Vision/gRPC/H2, off for XHTTP/Trojan/SS/WG/Hy2. Log line mod8-mux shows active/skipped per connect.</string>
     <string name="title_pref_mux_concurency">Mux TCP concurrency (8 recommended, -1 = XUDP only)</string>
     <string name="title_pref_mux_xudp_concurency">Mux XUDP concurrency (16 recommended, -1 = native UDP)</string>
     <string name="title_pref_mux_xudp_quic">Handling of QUIC in mux tunnel</string>
