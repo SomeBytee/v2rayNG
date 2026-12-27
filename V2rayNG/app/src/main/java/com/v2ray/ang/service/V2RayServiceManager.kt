@@ -323,7 +323,7 @@ object V2RayServiceManager {
         currentConfig = config
         runningGuid = guid
         runningSidecarPort = if (PluginUtil.isPluginProfile(config)) {
-            result.domainPort.substringAfterLast(':').toIntOrNull()
+            result.domainPort?.substringAfterLast(':')?.toIntOrNull()
         } else null
 
         // Foreground notification immediately (Android 12+ FGS deadline),
