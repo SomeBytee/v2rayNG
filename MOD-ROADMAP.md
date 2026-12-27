@@ -167,3 +167,32 @@ so uninstall the previous CI build before installing a newer one.
   carried `insecure=1/0`). Note: this disables TLS certificate
   verification by default, per owner choice, so self-signed /
   IP-based configs work without manual toggling.
+
+- Mod6 (2026-12-27): instant start/stop, hang fix, mux tuning.
+  Hang repro was ping tap-storm + rapid config switching: ping was
+  unbounded concurrent native measureDelay, switch was stop-broadcast
+  + 120ms sleep + start, stop was fire-and-forget (UI declared
+  stopped while core still stopping; receiver unregistered, later
+  starts silently no-oped -> force-stop only). Now: serialized
+  control thread + generation counter in the daemon, atomic
+  switch/restart, bounded stop (3s) with daemon-process-kill
+  watchdog backstop, single-flight ping on its own thread, batch
+  ping isolated in a :ping process (cancel = kill process),
+  disconnect cancels all tests first and always wins, optimistic
+  UI, sidecar spawned before core/TUN, immediate foreground
+  notification, tun2socks output drained + generation watcher,
+  sidecar bounded kill + crash watchdog restart with backoff,
+  network-handover underlying-network tracking, secondary VPN DNS,
+  DNS queryStrategy UseIPv4 when IPv6 preference is off, daemon
+  processes skip WorkManager/routing init. Stage timing logged as
+  "mod6: ..." lines.
+  Mux (Xray mux.cool, client-only; sources: XTLS Xray docs
+  xtls.github.io, sing-box multiplex docs, Nekoray defaults):
+  defaults concurrency 8 / xudpConcurrency 16 / QUIC reject,
+  values clamped -1..1024 (cleared field can no longer break
+  config generation), UI/emission default mismatch fixed,
+  guardrails: Vision flow and gRPC/H2 get TCP mux off (XUDP
+  kept), XHTTP fully off (own XMUX), non-VMess/VLESS off.
+  Per-profile mux override (follow global/on/off) in profile form.
+  Mux stays opt-in; it lowers handshake latency for many short
+  connections and can hurt bulk downloads.
