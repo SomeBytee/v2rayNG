@@ -161,9 +161,17 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
         }
         binding.layoutTest.setOnClickListener {
             if (mainViewModel.desiredRunning || mainViewModel.isRunning.value == true) {
-                // Immediate feedback every tap; rapid taps coalesce
-                // into the in-flight ping. Never disable the bar.
-                setTestState(getString(R.string.connection_test_testing))
+                // Mod9: every tap registers instantly, same frame,
+                // no animation. Count shows taps during a slow ping
+                // so tap-tap-tap never feels swallowed/laggy.
+                tapCount++
+                setTestState(
+                    if (tapCount > 1) {
+                        getString(R.string.connection_test_testing) + " (" + tapCount + ")"
+                    } else {
+                        getString(R.string.connection_test_testing)
+                    }
+                )
                 mainViewModel.testCurrentServerRealPing()
             } else {
                 setTestState(getString(R.string.connection_not_connected))
@@ -298,11 +306,9 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
             }
         }
         mainViewModel.updateTestResultAction.observe(this) {
+            // Mod9: instant show, no fade/flash animation at all.
+            tapCount = 0
             setTestState(it)
-            // Brief flash so a new ping value is visible per tap
-            // even when the ms number is similar to the last.
-            binding.tvTestState.alpha = 0.25f
-            binding.tvTestState.animate().alpha(1f).setDuration(180).start()
         }
         mainViewModel.isRunning.observe(this) { isRunning ->
             adapter.isRunning = isRunning
@@ -853,7 +859,11 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
         }
     }
 
+    private var tapCount = 0
+
     private fun setTestState(content: String?) {
+        binding.tvTestState.animate().cancel()
+        binding.tvTestState.alpha = 1f
         binding.tvTestState.text = content
     }
 

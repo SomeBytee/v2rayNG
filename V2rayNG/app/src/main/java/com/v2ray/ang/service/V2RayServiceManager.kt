@@ -470,20 +470,15 @@ object V2RayServiceManager {
             State.STOPPING, State.STOPPED -> return // disconnect wins
             State.RUNNING -> {}
         }
-        val now = SystemClock.elapsedRealtime()
-        if (!pingInFlight.compareAndSet(false, true)) {
-            if (now - pingStartedAt < 4000) {
-                // Tap-tap-tap: queue exactly one immediate rerun
-                // so the user sees a fresh number per tap rhythm.
-                pendingPing = true
-                stage("ping tap queued for immediate rerun")
-                return
-            }
-            // Lease expired: supersede a wedged native call; its
-            // late result is dropped by the seq check below.
-            stage("ping lease expired, superseding")
-        }
-        pingStartedAt = now
+        // Mod9: EVERY tap registers and supersedes. A slow or
+        // timeout-bound in-flight ping never makes tap-tap-tap wait
+        // in a queue; the new tap starts immediately (fresh parallel
+        // connections if one is already running) and only the latest
+        // tap's result is shown (seq check below). Bounded: stale
+        // threads die at the 3s deadline.
+        val superseding = pingInFlight.getAndSet(true)
+        pingStartedAt = SystemClock.elapsedRealtime()
+        Log.d(ANG_PACKAGE, "mod9: tap superseding=$superseding")
         val mySeq = pingSeq.incrementAndGet()
         val gen = generation.get()
         val guid = runningGuid
@@ -499,7 +494,7 @@ object V2RayServiceManager {
                     // (native or sidecar), Nekoray-style. No fresh
                     // TLS/QUIC handshake inflating the number.
                     val wall0 = SystemClock.elapsedRealtime()
-                    val r = RapidPing.measure()
+                    val r = if (superseding) RapidPing.measureFresh() else RapidPing.measure()
                     time = r.ms
                     if (time == -1L) errstr = r.error
                     Log.d(
@@ -545,10 +540,6 @@ object V2RayServiceManager {
                 MessageUtil.sendMsg2UI(service, AppConfig.MSG_MEASURE_DELAY_SUCCESS, result)
             } finally {
                 if (pingSeq.get() == mySeq) pingInFlight.set(false)
-                if (pendingPing && state.get() == State.RUNNING) {
-                    pendingPing = false
-                    measureV2rayDelay()
-                }
             }
         }.apply { isDaemon = true; name = "mod-ping" }.start()
     }

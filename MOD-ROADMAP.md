@@ -270,3 +270,11 @@ so uninstall the previous CI build before installing a newer one.
   process so the live connection is untouched. Sorting by test
   results uses the stored best values. Log: "mod9: TYPE
   attempts=[..] best=.. class=..".
+- Connected ping tap feel: fade/flash animation removed (instant
+  show, alpha pinned 1). Every tap registers same-frame with a
+  visible tap count during slow pings and supersedes the
+  in-flight measurement instead of queueing behind its timeout;
+  superseding taps use fresh parallel plain-HTTP connections
+  that do not wait on warm-pool locks. Only latest tap result
+  shows; stale threads die at the 3s deadline; disconnect wins.
+  Log: "mod9: tap superseding=".
