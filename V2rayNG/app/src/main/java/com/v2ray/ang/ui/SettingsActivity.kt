@@ -185,7 +185,7 @@ class SettingsActivity : BaseActivity() {
             updateMux(MmkvManager.decodeSettingsBool(AppConfig.PREF_MUX_ENABLED, false))
             mux?.isChecked = MmkvManager.decodeSettingsBool(AppConfig.PREF_MUX_ENABLED, false)
             muxConcurrency?.summary = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_CONCURRENCY, "8")
-            muxXudpConcurrency?.summary = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_XUDP_CONCURRENCY, "8")
+            muxXudpConcurrency?.summary = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_XUDP_CONCURRENCY, "16")
 
             updateFragment(MmkvManager.decodeSettingsBool(AppConfig.PREF_FRAGMENT_ENABLED, false))
             fragment?.isChecked = MmkvManager.decodeSettingsBool(AppConfig.PREF_FRAGMENT_ENABLED, false)
@@ -318,12 +318,12 @@ class SettingsActivity : BaseActivity() {
             muxXudpQuic?.isEnabled = enabled
             if (enabled) {
                 updateMuxConcurrency(MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_CONCURRENCY, "8"))
-                updateMuxXudpConcurrency(MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_XUDP_CONCURRENCY, "8"))
+                updateMuxXudpConcurrency(MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_XUDP_CONCURRENCY, "16"))
             }
         }
 
         private fun updateMuxConcurrency(value: String?) {
-            val concurrency = value?.toIntOrNull() ?: 8
+            val concurrency = (value?.trim()?.toIntOrNull() ?: 8).coerceIn(-1, 1024)
             muxConcurrency?.summary = concurrency.toString()
         }
 
@@ -332,7 +332,7 @@ class SettingsActivity : BaseActivity() {
             if (value == null) {
                 muxXudpQuic?.isEnabled = true
             } else {
-                val concurrency = value.toIntOrNull() ?: 8
+                val concurrency = (value.trim().toIntOrNull() ?: 16).coerceIn(-1, 1024)
                 muxXudpConcurrency?.summary = concurrency.toString()
                 muxXudpQuic?.isEnabled = concurrency >= 0
             }
