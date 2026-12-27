@@ -173,15 +173,12 @@ class MainRecyclerAdapter(val activity: MainActivity) : RecyclerView.Adapter<Mai
                     }
                     notifyItemChanged(mActivity.mainViewModel.getPosition(guid))
                     if (isRunning) {
-                        Utils.stopVService(mActivity)
-                        mActivity.lifecycleScope.launch {
-                            try {
-                                delay(120)
-                                V2RayServiceManager.startV2Ray(mActivity)
-                            } catch (e: Exception) {
-                                e.printStackTrace()
-                            }
-                        }
+                        // Immediate switch: cancel tests, daemon does
+                        // serialized stop->start of the new selection.
+                        mActivity.mainViewModel.cancelAllTests()
+                        com.v2ray.ang.util.MessageUtil.sendMsg2Service(
+                            mActivity, AppConfig.MSG_STATE_RESTART, ""
+                        )
                     }
                 }
             }
