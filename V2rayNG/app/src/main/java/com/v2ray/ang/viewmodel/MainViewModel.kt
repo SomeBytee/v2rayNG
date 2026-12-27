@@ -423,11 +423,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 AppConfig.MSG_MEASURE_DELAY_SUCCESS -> {
                     pingWatchdog?.cancel()
                     pingInFlight = false
-                    updateTestResultAction.value = intent.getStringExtra("content")
+                    updateTestResultAction.value = intent?.getStringExtra("content")
                 }
 
                 AppConfig.MSG_MEASURE_CONFIG_SUCCESS -> {
-                    val resultPair = intent.serializable<Pair<String, Long>>("content") ?: return
+                    val resultPair = intent?.serializable<Pair<String, Long>>("content") ?: return
                     MmkvManager.encodeServerTestDelayMillis(resultPair.first, resultPair.second)
                     updateListAction.value = getPosition(resultPair.first)
                 }
