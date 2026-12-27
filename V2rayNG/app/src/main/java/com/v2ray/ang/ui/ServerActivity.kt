@@ -98,6 +98,7 @@ class ServerActivity : BaseActivity() {
     private val sp_security: Spinner? by lazy { findViewById(R.id.sp_security) }
     private val sp_stream_security: Spinner? by lazy { findViewById(R.id.sp_stream_security) }
     private val sp_allow_insecure: Spinner? by lazy { findViewById(R.id.sp_allow_insecure) }
+    private val sp_mux_state: Spinner? by lazy { findViewById(R.id.sp_mux_state) }
     private val container_allow_insecure: LinearLayout? by lazy { findViewById(R.id.lay_allow_insecure) }
     private val et_sni: EditText? by lazy { findViewById(R.id.et_sni) }
     private val container_sni: LinearLayout? by lazy { findViewById(R.id.lay_sni) }
@@ -457,6 +458,7 @@ class ServerActivity : BaseActivity() {
                 val allowinsecure = Utils.arrayFind(allowinsecures, config.insecure.toString())
                 // Mod5: unset (null) shows enabled, the new default
                 sp_allow_insecure?.setSelection(if (allowinsecure >= 0) allowinsecure else 1)
+                sp_mux_state?.setSelection((config.muxState ?: 0).coerceIn(0, 2))
                 container_public_key?.visibility = View.GONE
                 container_short_id?.visibility = View.GONE
                 container_spider_x?.visibility = View.GONE
@@ -503,6 +505,7 @@ class ServerActivity : BaseActivity() {
         et_path?.text = null
         sp_stream_security?.setSelection(0)
         sp_allow_insecure?.setSelection(1) // Mod5: allowInsecure enabled by default
+        sp_mux_state?.setSelection(0)
         et_sni?.text = null
 
         //et_security.text = null
@@ -600,6 +603,7 @@ class ServerActivity : BaseActivity() {
     }
 
     private fun saveCommon(config: ProfileItem) {
+        config.muxState = sp_mux_state?.selectedItemPosition ?: config.muxState
         config.remarks = et_remarks.text.toString().trim()
         config.server = et_address.text.toString().trim()
         config.serverPort = et_port.text.toString().trim()
