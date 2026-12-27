@@ -44,11 +44,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val updateListAction by lazy { MutableLiveData<Int>() }
     val updateTestResultAction by lazy { MutableLiveData<String>() }
     private val tcpingTestScope by lazy { CoroutineScope(Dispatchers.IO) }
+    @Volatile private var pingInFlight = false
+    @Volatile private var batchGeneration = 0
 
     /**
      * Refer to the official documentation for [registerReceiver](https://developer.android.com/reference/androidx/core/content/ContextCompat#registerReceiver(android.content.Context,android.content.BroadcastReceiver,android.content.IntentFilter,int):
      * `registerReceiver(Context, BroadcastReceiver, IntentFilter, int)`.
      */
+
+    fun queryRunningState() {
+        MessageUtil.sendMsg2Service(getApplication(), AppConfig.MSG_REGISTER_CLIENT, "")
+    }
 
     fun startListenBroadcast() {
         isRunning.value = false
@@ -172,7 +178,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
 
+    fun cancelAllTests() {
+        batchGeneration++
+        pingInFlight = false
+        tcpingTestScope.coroutineContext[Job]?.cancelChildren()
+        SpeedtestUtil.closeAllTcpSockets()
+        MessageUtil.sendMsg2TestService(getApplication(), AppConfig.MSG_MEASURE_CONFIG_CANCEL, "")
+    }
+
     fun testAllTcping() {
+        val gen = ++batchGeneration
         tcpingTestScope.coroutineContext[Job]?.cancelChildren()
         SpeedtestUtil.closeAllTcpSockets()
         MmkvManager.clearAllTestDelayResults(serversCache.map { it.guid }.toList())
@@ -186,7 +201,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (serverAddress != null && serverPort != null) {
                     tcpingTestScope.launch {
                         val testResult = SpeedtestUtil.tcping(serverAddress, serverPort.toInt())
+                        if (gen != batchGeneration) return@launch
                         launch(Dispatchers.Main) {
+                            if (gen != batchGeneration) return@launch
                             MmkvManager.encodeServerTestDelayMillis(item.guid, testResult)
                             updateListAction.value = getPosition(item.guid)
                         }
@@ -197,6 +214,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun testAllRealPing() {
+        batchGeneration++
         MessageUtil.sendMsg2TestService(getApplication(), AppConfig.MSG_MEASURE_CONFIG_CANCEL, "")
         MmkvManager.clearAllTestDelayResults(serversCache.map { it.guid }.toList())
         updateListAction.value = -1 // update all
@@ -209,8 +227,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun testCurrentServerRealPing() {
+    /** Single-flight: tap storms are coalesced, never queued. */
+    fun testCurrentServerRealPing(): Boolean {
+        if (pingInFlight) return false
+        pingInFlight = true
         MessageUtil.sendMsg2Service(getApplication(), AppConfig.MSG_MEASURE_DELAY, "")
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(9000)
+            if (pingInFlight) {
+                pingInFlight = false
+                updateTestResultAction.value =
+                    getApplication<AngApplication>().getString(R.string.connection_test_error, "timeout")
+            }
+        }
+        return true
     }
 
     fun subscriptionIdChanged(id: String) {
@@ -356,10 +386,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 AppConfig.MSG_STATE_STOP_SUCCESS -> {
+                    pingInFlight = false
                     isRunning.value = false
                 }
 
                 AppConfig.MSG_MEASURE_DELAY_SUCCESS -> {
+                    pingInFlight = false
                     updateTestResultAction.value = intent.getStringExtra("content")
                 }
 
