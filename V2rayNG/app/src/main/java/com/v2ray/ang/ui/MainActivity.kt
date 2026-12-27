@@ -161,17 +161,9 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
         }
         binding.layoutTest.setOnClickListener {
             if (mainViewModel.desiredRunning || mainViewModel.isRunning.value == true) {
-                // Mod9: every tap registers instantly, same frame,
-                // no animation. Count shows taps during a slow ping
-                // so tap-tap-tap never feels swallowed/laggy.
-                tapCount++
-                setTestState(
-                    if (tapCount > 1) {
-                        getString(R.string.connection_test_testing) + " (" + tapCount + ")"
-                    } else {
-                        getString(R.string.connection_test_testing)
-                    }
-                )
+                // Mod11: plain Testing, instant, no animation,
+                // no tap-count numbers (user asked them removed).
+                setTestState(getString(R.string.connection_test_testing))
                 mainViewModel.testCurrentServerRealPing()
             } else {
                 setTestState(getString(R.string.connection_not_connected))
@@ -307,7 +299,6 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
         }
         mainViewModel.updateTestResultAction.observe(this) {
             // Mod9: instant show, no fade/flash animation at all.
-            tapCount = 0
             setTestState(it)
         }
         mainViewModel.isRunning.observe(this) { isRunning ->
@@ -858,8 +849,6 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
             return
         }
     }
-
-    private var tapCount = 0
 
     private fun setTestState(content: String?) {
         binding.tvTestState.animate().cancel()

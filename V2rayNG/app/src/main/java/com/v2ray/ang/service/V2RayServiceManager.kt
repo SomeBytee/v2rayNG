@@ -476,8 +476,8 @@ object V2RayServiceManager {
         // which paid SOCKS+TCP setup again and gave worse ping
         // numbers. Now a tap during an in-flight ping queues ONE
         // immediate rerun on the warm pool (Mod8 behaviour); the
-        // UI still registers every tap instantly (Testing + count,
-        // no fade). A wedged ping older than the 6s lease may be
+        // UI shows plain Testing instantly (no fade, no tap count
+        // numbers — Mod11). A wedged ping older than the 6s lease may be
         // superseded, still on the warm pool.
         val now = SystemClock.elapsedRealtime()
         if (pingInFlight.get() && now - pingStartedAt < 6000) {

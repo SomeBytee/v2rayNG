@@ -308,3 +308,11 @@ so uninstall the previous CI build before installing a newer one.
   (instant show), every tap registers instantly with tap count,
   and the group Real-delay best-of-3 fix (separate :ping path,
   no core config change). Log: "mod10: ping tap ...".
+
+## Mod11 (2026-12-27)
+- Tiny UI change only, at user request: removed the "(1) (2)"
+  tap-count numbers from the connected-ping Testing text. Plain
+  "Testing…" as before, result instant with no fade. Mod8 warm
+  ping, group Real-delay best-of-3, updater fix and Latest
+  release button all unchanged. This build also lets the fixed
+  Mod10 updater prove itself via a Mod10 -> Mod11 in-app update.
