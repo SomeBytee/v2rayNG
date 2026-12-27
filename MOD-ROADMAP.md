@@ -278,3 +278,25 @@ so uninstall the previous CI build before installing a newer one.
   that do not wait on warm-pool locks. Only latest tap result
   shows; stale threads die at the 3s deadline; disconnect wins.
   Log: "mod9: tap superseding=".
+
+## Mod10 (2026-12-27)
+- In-app updater fixed. Root cause of "downloads, then closes
+  itself and does nothing": after the download, the signature-
+  mismatch prepare stage ran on a background thread with no
+  try/catch and called Utils.stopVService, which toasts. Creating
+  a Toast on a thread without a Looper throws, uncaught, killing
+  the whole app silently. Fixes: Context.toast is now thread-safe
+  (always shows on the main thread, never crashes the caller —
+  this also fixes the same latent crash in restore); every
+  updater stage (check, offer, download, verify, cert, backup,
+  installer, uninstall) is guarded and ends in a visible dialog
+  with the reason, Retry, and a "Latest release on GitHub"
+  fallback; unknown cert result routes through the safe backup
+  flow instead of the installer; an already-downloaded verified
+  APK in cache is reused instead of re-downloading. Stage log:
+  "mod10: updater ...".
+- New About row under Check for updates: "Latest release on
+  GitHub" opens https://github.com/SomeBytee/v2rayNG/releases/latest
+  in the browser (GitHub resolves it to the newest non-draft,
+  non-prerelease Mod release). The same link is a button in the
+  updater dialogs.

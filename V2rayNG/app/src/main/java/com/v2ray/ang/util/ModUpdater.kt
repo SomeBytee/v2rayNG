@@ -9,6 +9,8 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Log
+import com.v2ray.ang.AppConfig
 import androidx.core.content.FileProvider
 import com.v2ray.ang.BuildConfig
 import org.json.JSONArray
@@ -26,6 +28,48 @@ object ModUpdater {
 
     private const val RELEASES_API =
         "https://api.github.com/repos/SomeBytee/v2rayNG/releases?per_page=20"
+
+    /**
+     * Latest Mod release page (Mod10). GitHub resolves /releases/latest
+     * to the newest non-draft, non-prerelease release; every ModN
+     * release is published that way, so this always lands on the
+     * newest Mod build. Manual fallback if the in-app updater fails.
+     */
+    const val LATEST_RELEASE_URL =
+        "https://github.com/SomeBytee/v2rayNG/releases/latest"
+
+    /** Open the latest release page in the browser. Never throws. */
+    fun openLatestRelease(context: Context): Boolean {
+        return try {
+            Log.i(AppConfig.ANG_PACKAGE, "mod10: updater open-latest-release")
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(LATEST_RELEASE_URL))
+                    .addCategory(Intent.CATEGORY_BROWSABLE)
+            )
+            true
+        } catch (e: Throwable) {
+            Log.e(AppConfig.ANG_PACKAGE, "mod10: updater open-latest failed: $e")
+            false
+        }
+    }
+
+    /** SHA-256 hex of a file, or null. Blocking; call off-main. */
+    fun sha256Of(file: File): String? {
+        return try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    digest.update(buf, 0, n)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        } catch (e: Throwable) {
+            null
+        }
+    }
 
     private val TAG_REGEX = Regex("""^1\.9\.39-mod(\d+)$""")
     private val VERSION_REGEX = Regex("""mod(\d+)""", RegexOption.IGNORE_CASE)
@@ -211,9 +255,12 @@ object ModUpdater {
             val installed = installedInfo(pm, context.packageName) ?: return CertResult.UNKNOWN
             val a = certHashes(archive)
             val b = certHashes(installed)
-            if (a.isEmpty() || b.isEmpty()) CertResult.UNKNOWN
+            val result = if (a.isEmpty() || b.isEmpty()) CertResult.UNKNOWN
             else if (a == b) CertResult.MATCH else CertResult.MISMATCH
-        } catch (e: Exception) {
+            Log.i(AppConfig.ANG_PACKAGE, "mod10: updater cert=$result")
+            result
+        } catch (e: Throwable) {
+            Log.e(AppConfig.ANG_PACKAGE, "mod10: updater cert failed: $e")
             CertResult.UNKNOWN
         }
     }
@@ -344,7 +391,11 @@ object ModUpdater {
                 src.copyTo(dest, overwrite = true)
                 Uri.fromFile(dest) to displayName
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            Log.e(
+                AppConfig.ANG_PACKAGE,
+                "mod10: updater save-to-downloads failed name=$displayName: $e"
+            )
             null
         }
     }

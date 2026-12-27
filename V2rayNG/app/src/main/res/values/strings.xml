@@ -230,6 +230,8 @@
     <string name="title_configuration_share">Share configuration</string>
     <string name="title_check_updates">Check for updates</string>
     <string name="summary_check_updates">Current: Mod%1$d — tap to check SomeBytee/v2rayNG releases</string>
+    <string name="title_latest_release">Latest release on GitHub</string>
+    <string name="summary_latest_release">Open the newest Mod release page in your browser</string>
 
     <string name="title_pref_promotion">Promotion</string>
     <string name="summary_pref_promotion">Promotion,click for details(Donation can be removed)</string>

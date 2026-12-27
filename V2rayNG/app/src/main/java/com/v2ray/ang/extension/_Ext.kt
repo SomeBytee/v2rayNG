@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import com.v2ray.ang.AngApplication
 import me.drakeet.support.toast.ToastCompat
@@ -17,12 +19,37 @@ import java.net.URLConnection
 val Context.v2RayApplication: AngApplication?
     get() = applicationContext as? AngApplication
 
+/**
+ * Thread-safe toast (Mod10). Toast creation needs a Looper; calling
+ * this from a background thread used to throw "Can't create handler
+ * inside thread that has not called Looper.prepare()" and, uncaught
+ * in the updater thread, kill the whole app silently. Always show
+ * on the main thread, and never let a toast crash the caller.
+ */
 fun Context.toast(message: Int) {
-    ToastCompat.makeText(this, message, Toast.LENGTH_SHORT).show()
+    val appContext = applicationContext
+    val show = {
+        try {
+            ToastCompat.makeText(appContext, message, Toast.LENGTH_SHORT).show()
+        } catch (e: Throwable) {
+            // A toast must never take the app down.
+        }
+    }
+    if (Looper.myLooper() == Looper.getMainLooper()) show()
+    else Handler(Looper.getMainLooper()).post { show() }
 }
 
 fun Context.toast(message: CharSequence) {
-    ToastCompat.makeText(this, message, Toast.LENGTH_SHORT).show()
+    val appContext = applicationContext
+    val show = {
+        try {
+            ToastCompat.makeText(appContext, message, Toast.LENGTH_SHORT).show()
+        } catch (e: Throwable) {
+            // A toast must never take the app down.
+        }
+    }
+    if (Looper.myLooper() == Looper.getMainLooper()) show()
+    else Handler(Looper.getMainLooper()).post { show() }
 }
 
 fun JSONObject.putOpt(pair: Pair<String, Any?>) {

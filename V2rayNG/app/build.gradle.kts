@@ -12,8 +12,8 @@ android {
         applicationId = "com.v2ray.ang.mod"
         minSdk = 21
         targetSdk = 35
-        versionCode = 642
-        versionName = "1.9.39-mod9"
+        versionCode = 643
+        versionName = "1.9.39-mod10"
         multiDexEnabled = true
 
         val abiFilterList = (properties["ABI_FILTERS"] as? String)?.split(';')
