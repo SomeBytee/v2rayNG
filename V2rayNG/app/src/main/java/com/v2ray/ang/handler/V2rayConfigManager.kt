@@ -470,7 +470,7 @@ object V2rayConfigManager {
                     outbound.mux?.enabled = true
                     outbound.mux?.concurrency = concurrency
                     outbound.mux?.xudpConcurrency = xudpConcurrency
-                    val quic = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_XUDP_QUIC, "reject")
+                    val quic = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_XUDP_QUIC, "reject") ?: "reject"
                     outbound.mux?.xudpProxyUDP443 =
                         if (quic in listOf("reject", "allow", "skip")) quic else "reject"
                 }
