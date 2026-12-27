@@ -43,11 +43,13 @@ class V2RayVpnService : VpnService(), ServiceControl {
     }
 
 
-    private lateinit var mInterface: ParcelFileDescriptor
-    private var isRunning = false
+    private var mInterface: ParcelFileDescriptor? = null
+    @Volatile private var isRunning = false
+    @Volatile private var tunGeneration = 0
+    @Volatile private var currentNetwork: Network? = null
 
     //val fd: Int get() = mInterface.fd
-    private lateinit var process: Process
+    @Volatile private var process: Process? = null
 
     /**destroy
      * Unfortunately registerDefaultNetworkCallback is going to return our VPN interface: https://android.googlesource.com/platform/frameworks/base/+/dda156ab0c5d66ad82bdcf76cda07cbc0a9c8a2e
@@ -72,16 +74,23 @@ class V2RayVpnService : VpnService(), ServiceControl {
     private val defaultNetworkCallback by lazy {
         object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                currentNetwork = network
                 setUnderlyingNetworks(arrayOf(network))
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                // it's a good idea to refresh capabilities
+                currentNetwork = network
                 setUnderlyingNetworks(arrayOf(network))
             }
 
             override fun onLost(network: Network) {
-                setUnderlyingNetworks(null)
+                // Only clear if the lost network is the current one:
+                // during WiFi->mobile handover onAvailable(new) can
+                // arrive before onLost(old).
+                if (currentNetwork == network) {
+                    currentNetwork = null
+                    setUnderlyingNetworks(null)
+                }
             }
         }
     }
@@ -95,7 +104,7 @@ class V2RayVpnService : VpnService(), ServiceControl {
     }
 
     override fun onRevoke() {
-        stopV2Ray()
+        V2RayServiceManager.requestStop()
     }
 
 //    override fun onLowMemory() {
@@ -104,8 +113,8 @@ class V2RayVpnService : VpnService(), ServiceControl {
 //    }
 
     override fun onDestroy() {
+        V2RayServiceManager.onServiceDestroyed()
         super.onDestroy()
-        V2RayServiceManager.cancelNotification()
     }
 
     private fun setup() {
@@ -179,10 +188,11 @@ class V2RayVpnService : VpnService(), ServiceControl {
 
         // Close the old interface since the parameters have been changed.
         try {
-            mInterface.close()
+            mInterface?.close()
         } catch (ignored: Exception) {
             // ignored
         }
+        mInterface = null
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
@@ -205,9 +215,11 @@ class V2RayVpnService : VpnService(), ServiceControl {
             isRunning = true
             runTun2socks()
         } catch (e: Exception) {
-            // non-nullable lateinit var
             e.printStackTrace()
-            stopV2Ray()
+            isRunning = false
+            // Do not stop reentrantly during runLoop; the control
+            // thread unwinds after runLoop returns.
+            V2RayServiceManager.notifySetupFailed()
         }
     }
 
@@ -236,21 +248,33 @@ class V2RayVpnService : VpnService(), ServiceControl {
         Log.d(packageName, cmd.toString())
 
         try {
+            val gen = ++tunGeneration
             val proBuilder = ProcessBuilder(cmd)
             proBuilder.redirectErrorStream(true)
-            process = proBuilder
+            val proc = proBuilder
                 .directory(applicationContext.filesDir)
                 .start()
+            process = proc
+            // Drain output: an unread pipe fills and blocks tun2socks.
             Thread {
-                Log.d(packageName, "$TUN2SOCKS check")
-                process.waitFor()
-                Log.d(packageName, "$TUN2SOCKS exited")
-                if (isRunning) {
-                    Log.d(packageName, "$TUN2SOCKS restart")
-                    runTun2socks()
+                try {
+                    proc.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { Log.d(packageName, "tun2socks: $it") }
+                    }
+                } catch (ignored: Exception) {
                 }
-            }.start()
-            Log.d(packageName, process.toString())
+            }.apply { isDaemon = true }.start()
+            Thread {
+                proc.waitFor()
+                Log.d(packageName, "$TUN2SOCKS exited gen=$gen")
+                if (isRunning && gen == tunGeneration) {
+                    Thread.sleep(300)
+                    if (isRunning && gen == tunGeneration) {
+                        Log.d(packageName, "$TUN2SOCKS restart")
+                        runTun2socks()
+                    }
+                }
+            }.apply { isDaemon = true }.start()
 
             sendFd()
         } catch (e: Exception) {
@@ -259,14 +283,14 @@ class V2RayVpnService : VpnService(), ServiceControl {
     }
 
     private fun sendFd() {
-        val fd = mInterface.fileDescriptor
+        val fd = mInterface?.fileDescriptor ?: return
         val path = File(applicationContext.filesDir, "sock_path").absolutePath
         Log.d(packageName, path)
 
         CoroutineScope(Dispatchers.IO).launch {
             var tries = 0
             while (true) try {
-                if (tries > 0) Thread.sleep(5L shl tries)
+                if (tries > 0) Thread.sleep(if (tries <= 4) 2L else 5L shl (tries - 4))
                 Log.d(packageName, "sendFd tries: $tries")
                 LocalSocket().use { localSocket ->
                     localSocket.connect(LocalSocketAddress(path, LocalSocketAddress.Namespace.FILESYSTEM))
@@ -283,48 +307,42 @@ class V2RayVpnService : VpnService(), ServiceControl {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        V2RayServiceManager.startV2rayPoint()
-        return START_STICKY
-        //return super.onStartCommand(intent, flags, startId)
+        if (intent != null) {
+            V2RayServiceManager.startV2rayPoint()
+        }
+        return START_NOT_STICKY
     }
 
-    private fun stopV2Ray(isForced: Boolean = true) {
-//        val configName = defaultDPreference.getPrefString(PREF_CURR_CONFIG_GUID, "")
-//        val emptyInfo = VpnNetworkInfo()
-//        val info = loadVpnNetworkInfo(configName, emptyInfo)!! + (lastNetworkInfo ?: emptyInfo)
-//        saveVpnNetworkInfo(configName, info)
+    override fun teardown() {
         isRunning = false
+        tunGeneration++
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 connectivity.unregisterNetworkCallback(defaultNetworkCallback)
             } catch (ignored: Exception) {
-                // ignored
             }
         }
-
-        try {
-            Log.d(packageName, "tun2socks destroy")
-            process.destroy()
-        } catch (e: Exception) {
-            Log.d(packageName, e.toString())
-        }
-
-        V2RayServiceManager.stopV2rayPoint()
-
-        if (isForced) {
-            //stopSelf has to be called ahead of mInterface.close(). otherwise v2ray core cannot be stooped
-            //It's strage but true.
-            //This can be verified by putting stopself() behind and call stopLoop and startLoop
-            //in a row for several times. You will find that later created v2ray core report port in use
-            //which means the first v2ray core somehow failed to stop and release the port.
-            stopSelf()
-
+        currentNetwork = null
+        val proc = process
+        process = null
+        if (proc != null) {
             try {
-                mInterface.close()
-            } catch (ignored: Exception) {
-                // ignored
+                proc.destroy()
+                val deadline = System.currentTimeMillis() + 700
+                while (proc.isAlive && System.currentTimeMillis() < deadline) Thread.sleep(10)
+                if (proc.isAlive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    proc.destroyForcibly()
+                }
+            } catch (e: Exception) {
+                Log.d(packageName, e.toString())
             }
         }
+        stopSelf()
+        try {
+            mInterface?.close()
+        } catch (ignored: Exception) {
+        }
+        mInterface = null
     }
 
     override fun getService(): Service {
@@ -336,7 +354,7 @@ class V2RayVpnService : VpnService(), ServiceControl {
     }
 
     override fun stopService() {
-        stopV2Ray(true)
+        V2RayServiceManager.requestStop()
     }
 
     override fun vpnProtect(socket: Int): Boolean {
