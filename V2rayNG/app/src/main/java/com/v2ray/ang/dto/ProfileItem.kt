@@ -20,6 +20,8 @@ data class ProfileItem(
     var password: String? = null,
     var method: String? = null,
     var flow: String? = null,
+    /** Mux override: 0/null=follow global, 1=on, 2=off (Mod6). */
+    var muxState: Int? = null,
     var username: String? = null,
 
     var network: String? = null,
