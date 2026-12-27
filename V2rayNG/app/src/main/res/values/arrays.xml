@@ -117,6 +117,12 @@
         <item>Proxy only</item>
     </string-array>
 
+    <string-array name="mux_states" translatable="false">
+        <item>Follow global</item>
+        <item>On</item>
+        <item>Off</item>
+    </string-array>
+
     <string-array name="flows" translatable="false">
         <item></item>
         <item>xtls-rprx-vision</item>
