@@ -141,6 +141,9 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
 
         binding.fab.setOnClickListener {
             if (mainViewModel.isRunning.value == true) {
+                // Optimistic: UI flips instantly, daemon confirms.
+                mainViewModel.cancelAllTests()
+                mainViewModel.isRunning.value = false
                 Utils.stopVService(this)
             } else if ((MmkvManager.decodeSettingsString(AppConfig.PREF_MODE) ?: VPN) == VPN) {
                 val intent = VpnService.prepare(this)
@@ -155,8 +158,10 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
         }
         binding.layoutTest.setOnClickListener {
             if (mainViewModel.isRunning.value == true) {
-                setTestState(getString(R.string.connection_test_testing))
-                mainViewModel.testCurrentServerRealPing()
+                if (mainViewModel.testCurrentServerRealPing()) {
+                    binding.layoutTest.isEnabled = false
+                    setTestState(getString(R.string.connection_test_testing))
+                }
             } else {
 //                tv_test_state.text = getString(R.string.connection_test_fail)
             }
@@ -207,7 +212,10 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
                 adapter.notifyDataSetChanged()
             }
         }
-        mainViewModel.updateTestResultAction.observe(this) { setTestState(it) }
+        mainViewModel.updateTestResultAction.observe(this) {
+            binding.layoutTest.isEnabled = true
+            setTestState(it)
+        }
         mainViewModel.isRunning.observe(this) { isRunning ->
             adapter.isRunning = isRunning
             if (isRunning) {
@@ -269,15 +277,18 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
             toast(R.string.title_file_chooser)
             return
         }
+        mainViewModel.isRunning.value = true
         V2RayServiceManager.startV2Ray(this)
     }
 
     fun restartV2Ray() {
         if (mainViewModel.isRunning.value == true) {
-            Utils.stopVService(this)
-        }
-        lifecycleScope.launch {
-            delay(120)
+            // Atomic daemon-side stop->start, no UI sleep race.
+            mainViewModel.cancelAllTests()
+            com.v2ray.ang.util.MessageUtil.sendMsg2Service(
+                this, AppConfig.MSG_STATE_RESTART, ""
+            )
+        } else {
             startV2Ray()
         }
     }
@@ -285,6 +296,7 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
     public override fun onResume() {
         super.onResume()
         mainViewModel.reloadServerList()
+        mainViewModel.queryRunningState()
     }
 
     public override fun onPause() {
