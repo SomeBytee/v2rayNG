@@ -141,8 +141,9 @@ object Utils {
     }
 
     fun getVpnDnsServers(): List<String> {
-        val vpnDns = MmkvManager.decodeSettingsString(AppConfig.PREF_VPN_DNS) ?: AppConfig.DNS_VPN
-        return vpnDns.split(",").filter { isPureIpAddress(it) }
+        val vpnDns = MmkvManager.decodeSettingsString(AppConfig.PREF_VPN_DNS)
+            ?: (AppConfig.DNS_VPN + ",1.0.0.1")
+        return vpnDns.split(",").map { it.trim() }.filter { isPureIpAddress(it) }
         // allow empty, in that case dns will use system default
     }
 
@@ -264,6 +265,8 @@ object Utils {
      */
     fun stopVService(context: Context) {
         context.toast(R.string.toast_services_stop)
+        // Disconnect wins over ping: kill batch ping process first.
+        MessageUtil.sendMsg2TestService(context, AppConfig.MSG_MEASURE_CONFIG_CANCEL, "")
         MessageUtil.sendMsg2Service(context, AppConfig.MSG_STATE_STOP, "")
     }
 
