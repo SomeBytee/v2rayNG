@@ -114,6 +114,39 @@ object V2rayConfigManager {
             v2rayConfig.policy = null
         }
 
+        // Mod8 rapid ping inbound: dedicated loopback SOCKS whose
+        // traffic is routed straight to the proxy outbound (first
+        // rule wins), so routing presets that send gstatic/etc.
+        // direct can never make the connected ping measure the
+        // direct path. Works for native and sidecar profiles
+        // (sidecar outbound is SOCKS to the plugin). Sniffing off.
+        try {
+            val pingPort = Utils.findFreePort(listOf(0))
+            v2rayConfig.inbounds.add(
+                V2rayConfig.InboundBean(
+                    tag = "mod-ping-in",
+                    port = pingPort,
+                    protocol = "socks",
+                    listen = LOOPBACK,
+                    settings = V2rayConfig.InboundBean.InSettingsBean(
+                        auth = "noauth", udp = false, userLevel = 8
+                    ),
+                    sniffing = null
+                )
+            )
+            v2rayConfig.routing.rules.add(
+                0, RulesBean(
+                    inboundTag = arrayListOf("mod-ping-in"),
+                    outboundTag = TAG_PROXY,
+                    domain = null
+                )
+            )
+            result.pingPort = pingPort
+        } catch (e: Exception) {
+            Log.d(ANG_PACKAGE, "mod8: ping inbound failed $e")
+            result.pingPort = 0
+        }
+
         result.status = true
         result.content = v2rayConfig.toPrettyPrinting()
         result.domainPort = if (retMore.first) retMore.second else retOut.second
@@ -454,10 +487,14 @@ object V2rayConfigManager {
                 muxEnabled = false
             }
             if (muxEnabled == true) {
-                var concurrency = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_CONCURRENCY, "8")
-                    ?.trim()?.toIntOrNull()?.coerceIn(-1, 1024) ?: 8
+                var concurrency = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_CONCURRENCY, "32")
+                    ?.trim()?.toIntOrNull()?.coerceIn(-1, 1024) ?: 32
                 val xudpConcurrency = MmkvManager.decodeSettingsString(AppConfig.PREF_MUX_XUDP_CONCURRENCY, "16")
                     ?.trim()?.toIntOrNull()?.coerceIn(-1, 1024) ?: 16
+                // Mod8: Mod6 default 8 capped parallel streams
+                // (head-of-line queueing, "mux does nothing");
+                // treat the old default as the new 32.
+                if (concurrency == 8) concurrency = 32
                 val hasFlow = outbound.settings?.vnext?.firstOrNull()?.users?.firstOrNull()?.flow?.isNotEmpty() == true
                 if (hasFlow || network == NetworkType.GRPC.type ||
                     network == NetworkType.H2.type || network == NetworkType.HTTP.type
@@ -478,6 +515,17 @@ object V2rayConfigManager {
                 outbound.mux?.enabled = false
                 outbound.mux?.concurrency = -1
             }
+            // Mod8: mux state visible per connect, never silent.
+            // Benefit is many-connection latency (handshake reuse),
+            // not single-connection ping; Vision/gRPC/H2 keep XUDP
+            // only, XHTTP/Trojan/SS/WG/sidecars skip mux entirely.
+            Log.d(
+                ANG_PACKAGE,
+                "mod8: mux enabled=${outbound.mux?.enabled} protocol=$protocol " +
+                    "network=$network concurrency=${outbound.mux?.concurrency} " +
+                    "xudp=${outbound.mux?.xudpConcurrency} " +
+                    "quic=${outbound.mux?.xudpProxyUDP443}"
+            )
 
             if (protocol.equals(EConfigType.WIREGUARD.name, true)) {
                 var localTunAddr = if (outbound.settings?.address == null) {

@@ -5,5 +5,6 @@ data class ConfigResult(
     var guid: String? = null,
     var content: String = "",
     var domainPort: String? = null,
+    var pingPort: Int = 0,
 )
 

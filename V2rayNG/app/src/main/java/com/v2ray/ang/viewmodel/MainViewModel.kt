@@ -235,9 +235,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Single-flight: tap storms coalesce into the in-flight ping. */
+    /**
+     * Mod8 tap-tap-tap: every tap is sent; the daemon runs one
+     * ping at a time and queues one immediate rerun, so each tap
+     * rhythm shows a fresh number. No disabled/cooldown period.
+     */
     fun testCurrentServerRealPing(): Boolean {
-        if (pingInFlight) return false
         pingInFlight = true
         val gen = ++pingGen
         MessageUtil.sendMsg2Service(getApplication(), AppConfig.MSG_MEASURE_DELAY, "")

@@ -31,6 +31,7 @@ import com.v2ray.ang.handler.V2rayConfigManager
 import com.v2ray.ang.ui.MainActivity
 import com.v2ray.ang.util.MessageUtil
 import com.v2ray.ang.util.PluginUtil
+import com.v2ray.ang.util.RapidPing
 import com.v2ray.ang.util.SpeedtestUtil
 import com.v2ray.ang.util.Utils
 import go.Seq
@@ -88,6 +89,7 @@ object V2RayServiceManager {
     @Volatile private var pingStartedAt = 0L
     private val pingSeq = AtomicLong(0)
     @Volatile private var runningSidecarPort: Int? = null
+    @Volatile private var runningPingPort: Int = 0
 
     // Mod7 desired-state mailbox: only the LATEST intent is kept.
     // Rapid A->B->A->B switching coalesces to the final tap instead
@@ -325,6 +327,7 @@ object V2RayServiceManager {
         runningSidecarPort = if (PluginUtil.isPluginProfile(config)) {
             result.domainPort?.substringAfterLast(':')?.toIntOrNull()
         } else null
+        runningPingPort = result.pingPort
 
         // Foreground notification immediately (Android 12+ FGS deadline),
         // before any native work.
@@ -346,6 +349,10 @@ object V2RayServiceManager {
             showNotification()
             startSpeedNotification()
             stage("connected", t0)
+            // Mod8: warm the ping connections now so even the
+            // first tap is a warm RTT, Nekoray-style.
+            RapidPing.configure(runningPingPort)
+            RapidPing.prewarm()
             if (pendingPing) {
                 pendingPing = false
                 measureV2rayDelay()
@@ -356,6 +363,8 @@ object V2RayServiceManager {
             state.set(State.STOPPED)
             runningGuid = null
             runningSidecarPort = null
+            runningPingPort = 0
+            RapidPing.closeAll()
             MessageUtil.sendMsg2UI(service, AppConfig.MSG_STATE_START_FAILURE, seq.toString())
             if (desired.get().seq == seq) {
                 cancelNotification()
@@ -376,6 +385,7 @@ object V2RayServiceManager {
         generation.incrementAndGet() // invalidate ping/results
         pendingPing = false
         state.set(State.STOPPING)
+        RapidPing.closeAll()
         stage("stop begin terminal=$terminal", t0)
         stopSpeedNotification()
         PluginUtil.stopPlugin()
@@ -385,6 +395,7 @@ object V2RayServiceManager {
         state.set(State.STOPPED)
         runningGuid = null
         runningSidecarPort = null
+        runningPingPort = 0
         currentConfig = null
         if (terminal) {
             if (service != null) {
@@ -461,8 +472,11 @@ object V2RayServiceManager {
         }
         val now = SystemClock.elapsedRealtime()
         if (!pingInFlight.compareAndSet(false, true)) {
-            if (now - pingStartedAt < 6000) {
-                stage("ping coalesced into in-flight")
+            if (now - pingStartedAt < 4000) {
+                // Tap-tap-tap: queue exactly one immediate rerun
+                // so the user sees a fresh number per tap rhythm.
+                pendingPing = true
+                stage("ping tap queued for immediate rerun")
                 return
             }
             // Lease expired: supersede a wedged native call; its
@@ -478,7 +492,23 @@ object V2RayServiceManager {
             try {
                 var time = -1L
                 var errstr = "timeout"
-                if (port != null) {
+                val pingPort = runningPingPort
+                if (pingPort > 0) {
+                    // Mod8 rapid ping: warm keep-alive HTTP raced
+                    // over 2 endpoints through the live outbound
+                    // (native or sidecar), Nekoray-style. No fresh
+                    // TLS/QUIC handshake inflating the number.
+                    val wall0 = SystemClock.elapsedRealtime()
+                    val r = RapidPing.measure()
+                    time = r.ms
+                    if (time == -1L) errstr = r.error
+                    Log.d(
+                        ANG_PACKAGE,
+                        "mod8: ping ms=$time warm=${r.warm} ep=${r.endpoint} " +
+                            "connectMs=${r.connectMs} wall=" +
+                            "${SystemClock.elapsedRealtime() - wall0}ms err=${r.error}"
+                    )
+                } else if (port != null) {
                     // Sidecar (Hy2/SSH/WG/AWG/DNSTT/Slipstream): HTTP
                     // ping straight through the LIVE sidecar SOCKS,
                     // hard-bounded, no core hop.

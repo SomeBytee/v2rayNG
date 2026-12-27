@@ -225,3 +225,29 @@ so uninstall the previous CI build before installing a newer one.
   rehydrates Settings prefs, zip-slip guarded, restarts process.
   True install-over still needs the stable signing key
   (SIGNING-SETUP); then this flow goes dormant automatically.
+
+## Mod8 (2026-12-27)
+- Rapid connected ping, Nekoray-mod style: Nekoray's URL test is
+  plain HTTP http://cp.cloudflare.com/ with a 3s timeout against
+  the live outbound — no TLS handshake per tap. The phone path
+  paid fresh SOCKS+TCP+TLS+HTTP to https gstatic every tap
+  (Hysteria2 also paid QUIC setup), inflating ms and killing
+  tap-tap-tap. Now: dedicated loopback ping inbound routed
+  straight to the proxy outbound (routing presets cannot send
+  the test direct; native + sidecar profiles unified), two warm
+  keep-alive HTTP connections (cp.cloudflare.com +
+  www.gstatic.com/generate_204, plain HTTP) pre-warmed on
+  connect, kept warm while connected, raced per tap (first
+  response wins, loser drained). Every tap is a real fresh
+  request; only the handshake is reused. Tap during a ping
+  queues one immediate rerun; result flashes in UI. Custom
+  delay-test URL in Settings respected as single endpoint.
+  Custom-JSON profiles fall back to the old measureDelay path.
+  Log: "mod8: ping ms= warm= ep= connectMs= wall=".
+- Mux: state logged per connect ("mod8: mux enabled= protocol=
+  network= concurrency= xudp= quic=") so active vs skipped+why
+  is never silent. Default concurrency 8 -> 32 (8 capped
+  parallel streams with head-of-line queueing; old stored 8 is
+  treated as 32). Mux benefit is many-connection latency, not
+  single ping/download; Vision/gRPC/H2 XUDP-only, XHTTP and
+  non-VMess/VLESS skipped, as before.

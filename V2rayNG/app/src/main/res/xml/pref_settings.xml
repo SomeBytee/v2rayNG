@@ -101,10 +101,10 @@
             android:title="@string/title_pref_mux_enabled" />
 
         <EditTextPreference
-            android:defaultValue="8"
+            android:defaultValue="32"
             android:inputType="numberSigned"
             android:key="pref_mux_concurrency"
-            android:summary="8"
+            android:summary="32"
             android:title="@string/title_pref_mux_concurency" />
 
         <EditTextPreference

@@ -299,6 +299,10 @@ class MainActivity : BaseActivity(), NavigationView.OnNavigationItemSelectedList
         }
         mainViewModel.updateTestResultAction.observe(this) {
             setTestState(it)
+            // Brief flash so a new ping value is visible per tap
+            // even when the ms number is similar to the last.
+            binding.tvTestState.alpha = 0.25f
+            binding.tvTestState.animate().alpha(1f).setDuration(180).start()
         }
         mainViewModel.isRunning.observe(this) { isRunning ->
             adapter.isRunning = isRunning
