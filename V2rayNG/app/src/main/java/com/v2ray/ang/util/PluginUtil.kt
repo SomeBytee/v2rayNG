@@ -60,21 +60,55 @@ object PluginUtil {
         }
     }
 
+    @Volatile private var liveCmd: MutableList<String>? = null
+    @Volatile private var liveContext: Context? = null
+    @Volatile private var liveConfigFile: File? = null
+    @Volatile private var restartCount = 0
+    @Volatile private var wantRunning = false
+
     fun runPlugin(context: Context, config: ProfileItem?, domainPort: String?) {
         Log.d(TAG, "runPlugin")
         if (config == null || !isPluginProfile(config)) return
         val socksPort = domainPort?.split(":")?.last()?.toIntOrNull() ?: return
-        val cmd = genCmd(context, config, socksPort) ?: return
+        val (cmd, file) = genCmd(context, config, socksPort) ?: return
+        liveCmd = cmd
+        liveContext = context.applicationContext
+        liveConfigFile = file
+        restartCount = 0
+        wantRunning = true
+        procService.onUnexpectedExit = { code ->
+            // Watchdog: crashed sidecar must not blackhole traffic
+            // forever. Restart with backoff, capped.
+            if (wantRunning && restartCount < 5) {
+                restartCount++
+                val delayMs = 500L * restartCount
+                Log.d(TAG, "mod6: sidecar exited code=$code, restart $restartCount in ${delayMs}ms")
+                Thread {
+                    Thread.sleep(delayMs)
+                    val ctx = liveContext
+                    val c = liveCmd
+                    if (wantRunning && ctx != null && c != null && !procService.isAlive()) {
+                        procService.runProcess(ctx, c)
+                    }
+                }.apply { isDaemon = true }.start()
+            } else if (wantRunning) {
+                Log.d(TAG, "mod6: sidecar restart cap reached, giving up")
+            }
+        }
         procService.runProcess(context, cmd)
     }
 
     fun stopPlugin() {
+        wantRunning = false
         try {
             Log.d(TAG, "plugin destroy")
             procService.stopProcess()
         } catch (e: Exception) {
             Log.d(TAG, e.toString())
         }
+        liveCmd = null
+        liveConfigFile?.delete()
+        liveConfigFile = null
     }
 
     /**
@@ -91,7 +125,7 @@ object PluginUtil {
         Log.d(TAG, "realPingPlugin")
         if (config == null || !isPluginProfile(config)) return -1L
         val socksPort = Utils.findFreePort(listOf(0))
-        val cmd = genCmd(context, config, socksPort) ?: return -1L
+        val (cmd, cfgFile) = genCmd(context, config, socksPort) ?: return -1L
         val proc = ProcessService()
         proc.runProcess(context, cmd)
         try {
@@ -141,6 +175,7 @@ object PluginUtil {
             return -1L
         } finally {
             proc.stopProcess()
+            cfgFile.delete()
         }
     }
 
@@ -152,13 +187,13 @@ object PluginUtil {
         context: Context,
         config: ProfileItem,
         socksPort: Int
-    ): MutableList<String>? {
+    ): Pair<MutableList<String>, File>? {
         val name = pluginName(config.configType) ?: return null
         val nativeConfig = nativeConfig(config, socksPort) ?: return null
         val prefix = name.removePrefix("lib").removeSuffix(".so")
         val configFile = File(
             context.noBackupFilesDir,
-            "${prefix}_${SystemClock.elapsedRealtime()}.json"
+            "${prefix}_${java.util.UUID.randomUUID()}.json"
         )
         configFile.parentFile?.mkdirs()
         // Do not log the config contents: they contain private keys and
@@ -166,7 +201,7 @@ object PluginUtil {
         configFile.writeText(JsonUtil.toJson(nativeConfig))
         Log.d(TAG, "runPlugin $name ${configFile.absolutePath}")
         val exe = File(context.applicationInfo.nativeLibraryDir, name).absolutePath
-        return if (config.configType == EConfigType.HYSTERIA2) {
+        val cmd = if (config.configType == EConfigType.HYSTERIA2) {
             mutableListOf(
                 exe,
                 "--disable-update-check",
@@ -179,5 +214,6 @@ object PluginUtil {
         } else {
             mutableListOf(exe, configFile.absolutePath)
         }
+        return Pair(cmd, configFile)
     }
 }
