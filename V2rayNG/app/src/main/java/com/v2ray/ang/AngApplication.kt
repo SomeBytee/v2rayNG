@@ -51,10 +51,21 @@ class AngApplication : MultiDexApplication() {
         }
 
         Utils.setNightMode()
-        // Initialize WorkManager with the custom configuration
-        WorkManager.initialize(this, workManagerConfiguration)
-
-        SettingsManager.initRoutingRulesets(this)
+        // Mod6: daemon/ping processes start fast — skip UI-only init.
+        val procName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            getProcessName()
+        } else {
+            try {
+                java.io.File("/proc/self/cmdline").readText().trim('\u0000')
+            } catch (e: Exception) {
+                ANG_PACKAGE
+            }
+        }
+        val isMainProcess = procName == ANG_PACKAGE
+        if (isMainProcess) {
+            WorkManager.initialize(this, workManagerConfiguration)
+            SettingsManager.initRoutingRulesets(this)
+        }
     }
 
 }
